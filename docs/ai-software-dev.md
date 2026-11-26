@@ -1,0 +1,1062 @@
+# P03 — ai-software-dev: AI Software Development Team (Multi-Agent System)
+## Architecture Design and Development Plan
+
+| | |
+|---|---|
+| **Project / repository name** | `ai-software-dev` |
+| **Version** | 1.3 (26 November 2026): document and code base switched to English; `requirements.txt` replaces `uv` / `.python-version` (changes in §2.1) |
+| **Previous versions** | 1.2 (26 November 2026): review fixes, sandbox holes closed, UI decision. 1.1 (22 November 2026): provider-agnostic LLM layer |
+| **Target delivery** | Working prototype + demo, by ~22 December 2026 at the latest |
+| **Platform** | Windows + Docker Desktop (WSL2 backend) |
+| **Language** | Python 3.12 |
+| **Orchestration** | LangGraph |
+| **Interfaces** | CLI (`typer` + `rich`) + Streamlit (demo); rationale in §10.3 |
+| **LLM** | Provider-agnostic. Free pool: Mistral + Groq + NVIDIA NIM (+ Gemini Flash-Lite as fallback). Paid options: DeepSeek V4 Flash (very cheap) / Claude Sonnet 5.5 (highest quality). The final choice is made by the model tournament in Phase 3 (§9) |
+
+---
+
+## 0. One-paragraph summary
+
+The user types a one-sentence software request. The system runs it through a **fixed state machine (LangGraph)**. First an **Analyst** agent turns the request into a structured specification, which the user approves. Then the **Developer** writes the code and **QA** writes the tests, **independently and in parallel**. QA never sees the code. Code and tests are verified in a **Docker container** with no network and limited resources: syntax → lint → type check → pytest. If something fails, a deterministic **router** sends the work back to the Developer or to QA depending on where the error came from. At most **3 fix rounds** are allowed. In the end the user downloads a tested `solution.py`, its tests, the specification and a run report. System quality is measured with a **benchmark** that contains hidden, human-written tests and **runs every task several times**.
+
+---
+
+## 1. Goals and scope
+
+### 1.1 In scope (v1)
+- A single Python module (`solution.py`): **one main public function** plus any helper functions.
+- Python standard library only (v2 may add a few whitelisted packages).
+- Input: a one-sentence request in Turkish or English.
+- Output: a zip containing `solution.py`, `test_solution.py`, `test_examples.py`, `SPEC.md` and `report.json`.
+- Two interfaces: **CLI** (daily use) and **Streamlit** (demo).
+
+### 1.2 Out of scope (v1)
+- Multi-file projects, class hierarchies, code that needs web/DB/file system/network access.
+- Free-form conversation between agents. No agent picks the next step; the graph always decides the flow.
+
+### 1.3 Success criteria
+1. For **≥ 80%** of the benchmark tasks the generated code passes the **hidden human tests** (each task runs 3 times; mean and standard deviation are reported; §15).
+2. The full system is measurably better than a single LLM call (baseline).
+3. Malicious or buggy code (infinite loop, network access, file deletion, fork bomb, filling the disk/log) cannot harm the host machine.
+4. Using only free APIs, a single run typically finishes in under 2 minutes.
+
+---
+
+## 2. Changes from the first draft (Gemini)
+
+| # | First draft | This design | Why |
+|---|---|---|---|
+| 1 | QA writes tests after seeing the code | QA sees **only the specification** and works in parallel with the Developer | A QA that sees the code writes tests that accept buggy behavior as "correct" |
+| 2 | Errors always go to the Developer | Routing depends on where the error comes from; the Developer can raise a **reasoned dispute** against a test | The test itself may be wrong; otherwise attempts are wasted |
+| 3 | `subprocess` is considered "safe" | Tests run inside **Docker**: no network, no root, memory/CPU/PID limits, timeouts | `subprocess` alone provides no isolation |
+| 4 | Function name/signature is free-form | The Analyst fixes the **interface contract** (`solution.py`, function name, signature) | Name/signature mismatch is the most common failure |
+| 5 | Agent outputs are free text | All agent outputs are structured with **Pydantic schemas** | Extracting code from Markdown with regexes is fragile |
+| 6 | Pytest runs directly | Syntax, `ruff` and `mypy` run first (no LLM needed) | Some errors are caught for free, instantly |
+| 7 | The specification is used as is | The user **approves** the specification (LangGraph `interrupt`) | A misunderstood request is the most expensive error |
+| 8 | Claude 3.5 hard-coded | Each role gets its own **provider + model** in the config; chosen by measurement | Cost, rate-limit spreading and provider independence |
+| 9 | — | Tests **generated in code (no LLM)** from the examples in the spec | Examples the user approved are treated as "definitely correct" |
+| 10 | — | Stagnation detection, keeping the best attempt, token counter | Avoid waste, and return something useful even on failure |
+| 11 | — | Benchmark with hidden tests and ablation experiments | Quality is measured, not claimed |
+
+### 2.1 Change log
+
+**v1.2 → v1.3**
+
+| # | Change | Section |
+|---|---|---|
+| 1 | The whole document, all code, comments, log/event messages and tests are in English | all |
+| 2 | Dependencies are installed with `pip install -r requirements.txt`; `requirements.txt` lists the Python version and every dependency. `uv`, `uv.lock` and `.python-version` were dropped | §12, §14, §16 |
+| 3 | `Dispute` has a `test_file` field: a test with the same name can exist in both test files | §4.2 |
+| 4 | Stagnation rule refined: code **and** tests unchanged, same failing tests, and no dispute before the last round (code staying the same while QA fixes the tests is not stagnation) | §5.3 |
+| 5 | `ports.py` (agent/sandbox interfaces) and `testing/` (fakes, demo) added to the folder structure | §12 |
+
+**v1.1 → v1.2 (design review)**
+
+| # | Problem | Fix | Section |
+|---|---|---|---|
+| 1 | `/out` was a writable bind mount: the code under test could fake `report.json` or fill the host disk | `/out` mount **removed**. Code/test stages run in a child process started by the runner, their output goes to the runner's pipe; the report is written as a single JSON line to the runner's stdout | §5.2, §8 |
+| 2 | Docker log size was unlimited (endless `print` → gigabytes of log files) | Child process output is truncated in the runner + `max-size` limit via `log_config` | §8.2, §8.3 |
+| 3 | `ruff`/`mypy` tried to write caches on a read-only file system | `ruff --no-cache`, `mypy --cache-dir=/tmp/mypy` | §5.2 |
+| 4 | `SqliteSaver.from_conn_string(...)` is a context manager and cannot be passed to `compile()` directly; it also did not work with the Streamlit thread | `SqliteSaver(sqlite3.connect(..., check_same_thread=False))` | §7 |
+| 5 | When spec approval was skipped (`--yes`, benchmark), example tests were still treated as "user approved" | `examples_trusted` flag: without approval, example tests can be disputed too | §4.2, §5.1, §6 |
+| 6 | Claude: `temperature` returns 400; forced `tool_choice` also returns 400 on Sonnet 5.5 | `temperature` is never sent to the Anthropic provider; the structured output method is chosen in config (`json_schema` first) | §9.3, §9.7 |
+| 7 | LangChain's `InMemoryRateLimiter` only limits requests/second, not tokens/minute | We write our own token bucket; LangChain's limiter is only used for RPS | §9.6 |
+| 8 | The "best attempt" was chosen by the raw number of passing tests; meaningless once the test set changes | Sort key: example tests → pass ratio → earlier attempt | §5.3 |
+| 9 | Dispute loops had no arbiter (same test disputed/rejected forever) | If a second dispute on the same test is rejected, the test is marked `contested` and ignored by the router | §5.3 |
+| 10 | 5 tasks × 1 run in the tournament could not measure a "≥10 point gap" (1 task = 20 points) | Tournament: 6 tasks × 3 repetitions; decision threshold based on means and spread | §9.5 |
+| 11 | The benchmark was a single run and had no quota calculation | Every task runs 3 times, mean ± std; quota budget table | §15 |
+| 12 | Banning `sys` blocked harmless uses (`sys.maxsize`) | `sys` removed from the banned list (Docker is the security boundary anyway) | §13 |
+| 13 | Background thread + `interrupt` in Streamlit was fragile | The graph is streamed **synchronously** inside the Streamlit script; no thread | §10.2 |
+| 14 | The schedule was per phase only, no division of work | Weekly targets + parallel two-person split | §16 |
+| 15 | Folder name (`ai-dev-team`) did not match the repository name | `ai-software-dev` everywhere | §12 |
+
+---
+
+## 3. Architecture overview
+
+### 3.1 Flow diagram
+
+```mermaid
+flowchart TD
+    U([User request]) --> A[Analyst<br/>LLM]
+    A --> R{Spec approval<br/>interrupt}
+    R -- "revise (at most 2 times)" --> A
+    R -- approve --> D[Developer: write<br/>LLM]
+    R -- approve --> Q[QA: write tests<br/>LLM, does not see code]
+    R -. automatic .-> E[Generate example tests<br/>deterministic]
+    D --> V
+    Q --> V
+    E --> V
+    V[Verification — Docker<br/>syntax → imports → ruff → mypy → pytest]
+    V --> X{Router<br/>deterministic}
+    X -- all passed --> F[Finalize]
+    X -- "attempt ≥ 3 or stagnation" --> F
+    X -- code error --> DF[Developer: fix<br/>LLM]
+    X -- test error --> QF[QA: fix<br/>LLM]
+    DF -- "no dispute" --> V
+    DF -- "disputes a test" --> QF
+    QF --> V
+    F --> O([solution.py + tests + SPEC.md + report.json])
+```
+
+### 3.2 Core principles
+1. **The LLM only does the creative work.** Routing, verification, running tests, generating example tests and checking limits are ordinary Python code.
+2. **Independent verification.** Whoever writes the code and whoever writes the tests never see each other's output. Their only common ground is the specification.
+3. **Everything is bounded.** Attempts, spec revisions, disputes, container time, memory, output/log size, token budget.
+4. **Provider independence.** Changing a model only means changing the config.
+5. **Observability.** Every step is recorded as an event. The UI and the CLI show the same event stream.
+
+---
+
+## 4. Agents
+
+There are three LLM agents. All follow the same pattern: `(relevant slice of state) → prompt → structured output (Pydantic) → state update`. Prompts live in separate files under `prompts/` and are written in **English**, because models follow English instructions more consistently. Fields shown to the user (summary, assumptions) are produced in the user's language.
+
+### 4.1 Analyst (Product Manager)
+
+**Job:** Remove ambiguity from the request and turn it into a testable contract.
+
+**Input:** The user request and, if any, the user's previous revision note. In benchmark mode also a mandatory `function_name` and `signature` (§15.1).
+
+**Output schema (`Spec`):**
+```python
+class Param(BaseModel):
+    name: str
+    type: str                 # "str", "list[int]" ...
+    description: str
+    constraints: str | None   # "may be empty", ">= 0" ...
+
+class Example(BaseModel):
+    call: str                 # "top_words('a b a', 1)"
+    expected: str | None      # "[('a', 2)]"  (Python literal)
+    raises: str | None        # "ValueError"  (cannot be used together with expected)
+    note: str | None
+
+class EdgeCase(BaseModel):
+    description: str
+    expected_behavior: str
+
+class Spec(BaseModel):
+    title: str
+    summary: str                     # in the user's language
+    function_name: str               # snake_case, valid identifier
+    signature: str                   # "def top_words(text: str, k: int = 5) -> list[tuple[str, int]]"
+    docstring: str
+    params: list[Param]
+    returns: str
+    edge_cases: list[EdgeCase]       # at least 3
+    examples: list[Example]          # at least 3, at most 10
+    assumptions: list[str]           # how ambiguities were resolved — shown to the user
+    allowed_imports: list[str]       # v1: stdlib only
+```
+
+**Rules:**
+- The module name is always `solution`. The Analyst cannot change it.
+- Ambiguities are resolved by **making assumptions**, not by asking questions, and are written to `assumptions`. The user sees them on the approval screen and corrects them if needed.
+- Validation in code: `signature` must parse with `ast.parse`, `function_name` must match the name in the signature, every parameter and the return value must be annotated, every example's `call` and `expected` must be valid Python expressions, `call` must call `function_name`, and `expected` and `raises` must not both be set. If validation fails, **one** repair call is made with the error message.
+
+### 4.2 Developer (Senior Developer)
+
+**Job:** Write clean, typed code that matches the spec and fix it when errors come back.
+
+**Two modes:**
+
+| Mode | Sees | Does not see |
+|---|---|---|
+| `write` (first draft) | Spec | Tests |
+| `fix` | Spec, its own latest code, the truncated error report, the **source code** of the failing tests | Passing tests, earlier attempts (only short summaries) |
+
+**Output schema:**
+```python
+class Dispute(BaseModel):
+    test_file: Literal["test_solution.py", "test_examples.py"]
+    test_name: str
+    reason: str               # which part of the spec the test contradicts
+    spec_quote: str           # verbatim quote from the spec (mandatory)
+
+class CodeArtifact(BaseModel):
+    code: str                 # full content of solution.py
+    notes: str                # what changed, briefly
+    disputes: list[Dispute] = []   # fix mode only
+```
+
+**Rules:** Type annotations are mandatory, `print` and `input` are forbidden, no side effects at module level (importing must run nothing), only modules in `allowed_imports` may be used. A dispute needs a concrete quote from the spec (`spec_quote`); the code checks that the quote really appears in the spec and rejects the dispute otherwise. The fix prompt includes the rule "do not break tests that currently pass".
+
+**Disputing example tests:** If `examples_trusted = True` (the user **actually** approved the spec), tests in `test_examples.py` cannot be disputed. If approval was skipped (`--yes`, benchmark mode), `examples_trusted = False` and example tests can be disputed like any other test; such disputes are resolved by a deterministic **router rule**, not by QA (§5.3).
+
+### 4.3 QA (Test Engineer)
+
+**Job:** Write thorough pytest tests from the spec, without seeing the code.
+
+**Two modes:**
+
+| Mode | Sees |
+|---|---|
+| `write` | Spec only |
+| `fix` | Spec, its own test file, the error report (only the part about its test file), the Developer's disputes if any |
+
+**Output schema:**
+```python
+class DisputeResolution(BaseModel):
+    test_name: str
+    accepted: bool
+    reason: str
+
+class TestArtifact(BaseModel):
+    code: str                                   # full content of test_solution.py
+    coverage_map: dict[str, list[str]]          # edge case description -> test function names
+    dispute_resolutions: list[DisputeResolution] = []   # fix mode
+```
+
+**Rules:** Imports with `from solution import <function_name>`. Writes at least one test per edge case in the spec (checked through `coverage_map`; one repair call if an edge case is missing). Tests must be deterministic and each must run in under 5 seconds. Uses `pytest.mark.parametrize` where useful. If it rejects a dispute it writes the reason and the test stays as is; if it accepts, it fixes the test.
+
+### 4.4 Why 3 agents?
+For single-file tasks, a separate "Architect" or "Reviewer" agent adds cost and latency with limited quality gains. Independent verification, deterministic checks and example tests already catch most of what a Reviewer would. The Reviewer agent is left as a **v2 option** (see §16) and its contribution can be measured with the benchmark.
+
+---
+
+## 5. Deterministic (non-LLM) nodes
+
+### 5.1 Example test generator
+Generates `test_examples.py` in code from the spec's `examples` list:
+
+```python
+# auto-generated - do not edit
+import pytest
+from solution import top_words
+
+def test_example_1() -> None:
+    assert top_words('a b a', 1) == [('a', 2)]
+
+def test_example_3() -> None:
+    with pytest.raises(ValueError):
+        top_words('x', -1)
+```
+
+If the user approved the spec (`examples_trusted = True`), these tests are treated as "definitely correct" and the Developer cannot dispute them. If approval was skipped there is no such guarantee (the Analyst may have written a wrong `expected`); the dispute rules in §4.2 and §5.3 then apply.
+
+### 5.2 Verification (one container run)
+`runner.py`, running as PID 1 inside the container, executes the stages in order and **stops at the first blocking error**. Every stage that runs user code (ruff/mypy/pytest) runs in a **child process** started by the runner with `subprocess.run(..., capture_output=True, timeout=...)`. The child's stdout/stderr goes to the runner's pipe, not straight to the container log, and the runner truncates it. At the end the runner writes the report as **a single JSON line** to its own stdout (`@@REPORT@@ {...}`); the host reads that line. No writable host folder is mounted into the container.
+
+| Stage | Tool | Blocking? | Target files |
+|---|---|---|---|
+| 1. Syntax | `ast.parse` | Yes | all files |
+| 2. Import safety | AST scan (banned modules: `os`, `subprocess`, `socket`, `shutil`, `ctypes` …, anything outside `allowed_imports`) | Yes | `solution.py` |
+| 3. Lint | `ruff check --no-cache --select E9,F` | Yes (real errors only: undefined names etc.) | all files |
+| 3b. Style | `ruff check --no-cache` (broad rule set) | No, reported only | `solution.py` |
+| 4. Types | `mypy --strict --cache-dir=/tmp/mypy` | Yes | `solution.py` only |
+| 5. Tests | `pytest -q --tb=short -p no:cacheprovider --timeout=5 --junitxml=/tmp/junit.xml` | Yes | test files |
+
+> The AST import scan is not a security measure; it is an **early feedback** tool. The real security boundary is Docker (§8). We do not put security weight on a filter that is easy to bypass.
+
+**Test results are read from JUnit XML, not from terminal output.** The JUnit XML is written under `/tmp` inside the container (a size-limited tmpfs), read by the runner and embedded in the report. Which test failed, in which file, with which kind of error (failure / error / collection error / timeout) is parsed reliably.
+
+> **Known limitation (honesty note):** The code under test runs as the same user as the runner, so we do not guarantee 100% protection against code that *deliberately* tampers with the JUnit file or the runner's output. LLM-generated code does not do this on purpose; moreover the hidden tests, which are the headline metric (§15), run in a separate, clean container. **Host safety** (§1.3 item 3) is not affected: there is no writable host mount.
+
+**Report schema:**
+```python
+class TestResult(BaseModel):
+    file: str
+    name: str
+    outcome: Literal["passed", "failed", "error", "skipped"]
+    message: str | None        # truncated, at most ~1500 characters
+
+class VerifyReport(BaseModel):
+    stage_failed: Literal["syntax", "imports", "lint", "types", "collection", "tests", "timeout"] | None
+    failing_file: str | None
+    diagnostics: str           # truncated raw output (at most ~4000 characters)
+    tests: list[TestResult]
+    passed: int
+    failed: int
+    duration_s: float
+    style_warnings: list[str]
+```
+
+### 5.3 Router
+A pure Python function that runs after the `verify` node. Rule table (the first matching rule, top to bottom, wins):
+
+| Condition | Target |
+|---|---|
+| All stages passed (excluding `contested` tests) | `finalize` (success; any `contested` tests are listed separately in the report) |
+| `attempt ≥ max_attempts` | `finalize` (failure, with the best attempt) |
+| Stagnation: code **and** tests unchanged over the last two rounds, the same tests failing, and no dispute before the last round | `finalize` (failure, early stop) |
+| syntax / lint / types error in `solution.py` | `developer_fix` |
+| syntax / lint error in a test file | `qa_fix` |
+| Collection error: `ImportError: cannot import name '<function_name>'` | `developer_fix` (contract violation) |
+| Other collection errors in `test_solution.py` | `qa_fix` |
+| Failing tests in `test_examples.py` | `developer_fix` (may dispute if `examples_trusted = False`) |
+| Failing tests in `test_solution.py` | `developer_fix` (the Developer may dispute) |
+| Timeout | `developer_fix`, with a "possible infinite loop / inefficient algorithm" hint |
+
+After `developer_fix`: if there are valid `disputes`, go to `qa_fix`; otherwise go straight to `verify`.
+
+**Dispute arbitration:**
+- Dispute on a `test_solution.py` test → if QA accepts, it fixes the test; if it rejects, the test stays and `dispute_counts[test] += 1`.
+- If the same test is disputed **a second time** and QA rejects again, the test is marked `contested`. `contested` tests do not count as failing for routing, but they are shown under a separate heading in the final report and the UI. This keeps the two agents from burning attempts on one test.
+- Dispute on a `test_examples.py` test (only when `examples_trusted = False`) → it does not go to QA; the test becomes `contested` directly. Reason: QA did not write the example tests, so fixing them is not its job.
+
+**Attempt counting:** The first draft does not count as an attempt. Every `developer_fix` run increments `attempt` by 1. `qa_fix` increments `attempt` by 1 when it comes straight from `verify` (test file error); when it comes after `developer_fix` (dispute round) it does not, because the round was already counted. The distinction is made by whether `disputes` is non-empty; `qa_fix` clears `disputes` on exit. `max_attempts = 3` (configurable).
+
+**Best attempt:** After every `verify`, if the current attempt is better than the best so far by the sort key below, its code, tests and report are saved to `best`:
+
+```python
+def score(report, attempt):
+    examples_ok = all(t.outcome == "passed" for t in report.tests if t.file == "test_examples.py")
+    own = [t for t in report.tests if t.file == "test_solution.py" and not t.contested]
+    ratio = sum(t.outcome == "passed" for t in own) / max(len(own), 1)
+    return (examples_ok, ratio, -attempt)     # larger is better
+```
+
+A ratio is used instead of the raw number of passing tests because QA may change the test set during fix rounds. On a failed run the user gets this version, labeled "examples ✓/✗, N/M tests passed".
+
+---
+
+## 6. State design
+
+```python
+from typing import Annotated, Literal, TypedDict
+import operator
+
+class Event(TypedDict):
+    ts: float
+    node: str                  # "analyst", "verify" ...
+    kind: Literal["start", "end", "info", "error"]
+    message: str               # short text shown in the UI
+    data: dict | None
+
+class Usage(TypedDict):
+    node: str
+    model: str
+    input_tokens: int
+    output_tokens: int
+    latency_s: float
+
+class Snapshot(TypedDict):
+    code: str
+    tests: str
+    example_tests: str
+    report: dict
+    score: tuple[bool, float, int]
+
+class DevState(TypedDict, total=False):
+    # input
+    request: str
+    run_id: str
+    mode: Literal["interactive", "auto", "benchmark"]
+    forced_signature: str | None
+    # analysis
+    spec: dict                     # Spec.model_dump()
+    spec_feedback: str | None
+    spec_revisions: int
+    examples_trusted: bool         # True if the user really approved the spec
+    # production
+    code: str
+    code_notes: str
+    tests: str
+    coverage_map: dict[str, list[str]]
+    example_tests: str
+    disputes: list[dict]
+    dispute_counts: dict[str, int] # test key -> number of rejected disputes
+    contested_tests: list[str]
+    last_fix_disputed: bool
+    # verification
+    report: dict | None
+    history: list[dict]            # per-round summary: attempt, stage_failed, failing tests, fingerprint, disputed
+    attempt: int
+    max_attempts: int
+    best: Snapshot | None
+    # result
+    status: Literal["running", "passed", "failed", "aborted"]
+    outcome_reason: str
+    final: dict | None
+    # fields written by parallel nodes → reducer needed
+    events: Annotated[list[Event], operator.add]
+    usage: Annotated[list[Usage], operator.add]
+```
+
+> `developer_write` and `qa_write` run in parallel in the same super-step. The fields both write (`events`, `usage`) are merged with the `operator.add` reducer. Every other field is written by exactly one node (`code` by the Developer, `tests` by QA, `example_tests` by the example test generator).
+
+---
+
+## 7. Graph wiring (skeleton)
+
+```python
+import sqlite3
+from langgraph.graph import StateGraph, START, END
+from langgraph.types import interrupt, Command
+from langgraph.checkpoint.sqlite import SqliteSaver
+
+def spec_review(state: DevState) -> dict:
+    if not config.require_spec_approval or state.get("mode") != "interactive":
+        return {"spec_feedback": None, "examples_trusted": False}
+    answer = interrupt({"spec": state["spec"]})      # the UI/CLI waits here
+    if answer.get("approved"):
+        return {"spec_feedback": None, "examples_trusted": True}
+    if state.get("spec_revisions", 0) >= config.max_spec_revisions:
+        # no revisions left: continue with the latest spec, tell the user via an event
+        return {"spec_feedback": None, "examples_trusted": False}
+    return {"spec_feedback": answer["feedback"],
+            "spec_revisions": state.get("spec_revisions", 0) + 1}
+
+def route_after_review(state: DevState):
+    if state.get("spec_feedback"):
+        return "analyst"
+    return ["developer_write", "qa_write", "make_example_tests"]   # parallel fan-out
+
+builder = StateGraph(DevState)
+builder.add_node("analyst", analyst_node)
+builder.add_node("spec_review", spec_review)
+builder.add_node("developer_write", developer_write_node)
+builder.add_node("qa_write", qa_write_node)
+builder.add_node("make_example_tests", make_example_tests_node)
+builder.add_node("verify", verify_node)
+builder.add_node("developer_fix", developer_fix_node)
+builder.add_node("qa_fix", qa_fix_node)
+builder.add_node("finalize", finalize_node)
+
+builder.add_edge(START, "analyst")
+builder.add_edge("analyst", "spec_review")
+builder.add_conditional_edges("spec_review", route_after_review,
+    ["analyst", "developer_write", "qa_write", "make_example_tests"])
+
+# join: verify does not start until all three have finished
+builder.add_edge(["developer_write", "qa_write", "make_example_tests"], "verify")
+
+builder.add_conditional_edges("verify", route_after_verify,
+    ["finalize", "developer_fix", "qa_fix"])
+builder.add_conditional_edges("developer_fix",
+    lambda s: "qa_fix" if s.get("disputes") else "verify",
+    ["qa_fix", "verify"])
+builder.add_edge("qa_fix", "verify")
+builder.add_edge("finalize", END)
+
+# Note: SqliteSaver.from_conn_string(...) is a context manager and cannot be passed
+# to compile() directly. We open the connection ourselves. check_same_thread=False
+# lets the CLI and Streamlit safely share the same checkpointer.
+conn = sqlite3.connect("runs/checkpoints.sqlite", check_same_thread=False)
+graph = builder.compile(checkpointer=SqliteSaver(conn))
+```
+
+**Important design detail: why separate `*_write` and `*_fix` nodes?**
+`add_edge([...], "verify")` creates a *join*: `verify` does not fire until **all** listed nodes have finished. If only the Developer runs in a fix round, the join never completes and the flow hangs. That is why the first-draft nodes (attached to the join) are separate from the fix nodes (attached directly to `verify`). Both kinds call the same agent class; only the `mode` parameter differs.
+
+**Second safety net:** `graph.stream(..., config={"recursion_limit": 30})`. Even if the router has a bug, the graph cannot loop forever.
+
+**`interrupt` note:** When resumed after an `interrupt`, the `spec_review` node runs again from the top. Therefore nothing with side effects (LLM call, file write) happens before the `interrupt`.
+
+**Running and resuming:**
+```python
+cfg = {"configurable": {"thread_id": run_id}, "recursion_limit": 30}
+init = {"request": req, "mode": "interactive", "max_attempts": 3, "attempt": 0,
+        "dispute_counts": {}, "contested_tests": []}
+for update in graph.stream(init, cfg, stream_mode="updates"):
+    render(update)                         # CLI or Streamlit
+# after the interrupt:
+for update in graph.stream(Command(resume={"approved": True}), cfg, stream_mode="updates"):
+    render(update)
+```
+
+---
+
+## 8. Sandbox: Docker on Windows
+
+### 8.1 Image
+`docker/sandbox.Dockerfile`:
+```dockerfile
+FROM python:3.12-slim
+RUN pip install --no-cache-dir "pytest==8.*" "pytest-timeout==2.*" "ruff==0.*" "mypy==1.*" \
+ && useradd -u 1000 -m runner
+COPY runner.py /opt/runner.py
+USER runner
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp
+ENTRYPOINT ["python", "/opt/runner.py"]
+```
+The image is built once (`devteam sandbox build`). No packages are installed at run time; the network is off anyway. `HOME=/tmp` keeps tools from trying to write to the home directory on the read-only file system. Once Phase 1 is done, exact versions are pinned.
+
+### 8.2 Run parameters
+
+| Parameter | Value | Purpose |
+|---|---|---|
+| `network_mode` | `none` | No internet / local network access |
+| `mem_limit` | `256m` (+ `memswap_limit=256m`) | Memory blow-up, no escape to swap |
+| `nano_cpus` | `1e9` (1 CPU) | CPU usage |
+| `pids_limit` | `64` | Fork bomb |
+| `read_only` | `True` | Root file system is not writable |
+| `tmpfs` | `/tmp: size=64m` | JUnit XML, mypy cache, temp files; size-limited |
+| `user` | `1000:1000` | Not root |
+| `cap_drop` | `["ALL"]` | No Linux capabilities |
+| `security_opt` | `["no-new-privileges"]` | No privilege escalation |
+| Mounts | Only `/work`, **read-only** (code + tests). **No** writable host mount | Code cannot change its own files, the report or the host; cannot fill the host disk |
+| Total time | 60 s, `kill` if exceeded | Infinite loop |
+| Per-test time | 5 s (`pytest-timeout`) | Keeps one slow test from eating the whole budget |
+| Child process output | first ~64 KB kept by the runner | Endless `print` |
+| `log_config` | `json-file`, `max-size=1m`, `max-file=1` | Keeps the Docker log file from filling the host disk (second safety net) |
+
+### 8.3 Python side (skeleton)
+```python
+import json, tempfile
+from pathlib import Path
+import docker
+from docker.types import LogConfig
+
+REPORT_PREFIX = "@@REPORT@@ "
+
+class DockerSandbox:
+    def __init__(self, image: str = "devteam-sandbox:1"):
+        self.client = docker.from_env()          # give a clear error if Docker Desktop is not running
+        self.client.ping()
+        self.image = image
+
+    def verify(self, files: dict[str, str], function_name: str) -> VerifyReport:
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp, "work")
+            work.mkdir()
+            for name, content in files.items():
+                (work / name).write_text(content, encoding="utf-8")
+            c = self.client.containers.run(
+                self.image, detach=True, network_mode="none",
+                mem_limit="256m", memswap_limit="256m",
+                nano_cpus=1_000_000_000, pids_limit=64,
+                read_only=True, tmpfs={"/tmp": "size=64m"}, user="1000:1000",
+                cap_drop=["ALL"], security_opt=["no-new-privileges"],
+                volumes={str(work): {"bind": "/work", "mode": "ro"}},
+                working_dir="/work", environment={"FUNCTION_NAME": function_name},
+                log_config=LogConfig(type="json-file", config={"max-size": "1m", "max-file": "1"}),
+            )
+            timed_out = False
+            try:
+                c.wait(timeout=60)
+            except Exception:                    # requests ReadTimeout / ConnectionError
+                c.kill()
+                timed_out = True
+            finally:
+                logs = c.logs(stdout=True, stderr=False).decode(errors="replace")
+                c.remove(force=True)
+            return parse_report(logs, timed_out)
+
+def parse_report(logs: str, timed_out: bool) -> VerifyReport:
+    # the LAST report line written by the runner wins
+    lines = [l for l in logs.splitlines() if l.startswith(REPORT_PREFIX)]
+    if timed_out or not lines:
+        return VerifyReport.timeout_or_crash(logs[-4000:], timed_out)
+    return VerifyReport.model_validate(json.loads(lines[-1][len(REPORT_PREFIX):]))
+```
+
+### 8.4 Windows-specific notes
+- Docker Desktop must run with the **WSL2 backend**. `C:\Users\...\AppData\Local\Temp` paths created by `tempfile` mount without problems (WSL2 file sharing is a bit slow; irrelevant for small files).
+- Container start-up takes ~1–2 s on Windows. Acceptable. A "warm container pool" can be added in v2 if needed.
+- Files must always be written with `encoding="utf-8"`; otherwise docstrings with non-ASCII characters break on Windows.
+- On start-up the app checks Docker with `client.ping()` and prints "Start Docker Desktop" if it is not running.
+- **Fallback mode:** `sandbox.backend: subprocess` is for development and tests only. It enforces timeouts but provides no isolation, and the UI shows a red warning.
+
+### 8.5 Sandbox acceptance tests (Phase 1 exit criterion)
+The following "bad" programs run in the sandbox and none of them may affect the host:
+`while True: pass` · an `os.fork()` loop · `socket.create_connection(("8.8.8.8", 53))` · `open("/work/solution.py", "w")` · `shutil.rmtree("/")` · allocating 1 GB of memory · endless `print` · writing 1 GB to `/tmp` · `open("/out/report.json", "w")` (must fail because there is no such mount).
+
+Expected result for each: the container stops within its limits, `VerifyReport` comes back with the right `stage_failed` (usually `timeout` or `tests`), no new file appears on the host, and the Docker log file stays under 1 MB.
+
+---
+
+## 9. LLM layer
+
+### 9.1 Core decision: no lock-in to a single provider
+Free API limits are tight and change often. The system is therefore **provider-agnostic**. Each role (Analyst, Developer, QA) has its own `provider:model` and fallback chain in the config. Which role uses which model is decided by measurement in the **Phase 3 model tournament** (§9.5), not by guessing.
+
+This has a practical benefit: free limits apply **per provider and per model**. Spreading roles across providers lets each role spend its own quota instead of all of them choking on one. In addition, having the Developer and QA come from **different model families** lowers the chance that both share the same misunderstanding, which strengthens independent verification.
+
+### 9.2 Free providers (as of November 2026 — verify in each console before starting)
+
+| Provider | Card? | Limits (approx.) | Notable models | Data used for training? | Role in this project |
+|---|---|---|---|---|---|
+| **Mistral** (Free mode) | No (phone verification) | ~1 request/s per model, 500K tokens/min, ~1 billion tokens/month | Codestral (code), Mistral Medium/Large | **Yes**, can be turned off in the admin panel | **Main workload.** Most generous token budget; most of the benchmark runs here |
+| **Groq** | No | `gpt-oss-120b`: 30 req/min, 1K req/day, **8K tokens/min**, 200K tokens/day | `openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `qwen/qwen3.6-27b` | No | Fast, short calls (Analyst). Tight tokens/min limit |
+| **NVIDIA NIM** (build.nvidia.com) | No (phone verification) | ~40 req/min; credit-based on some accounts | Kimi K2.6, GLM 5.3 Flash, Qwen, Nemotron etc. (very large catalog) | Only development/testing use is allowed | Different model family (ideal QA candidate) |
+| **Gemini** (AI Studio) | No | 3.8 Flash: **5 req/min, 20 req/day**; Flash-Lite: 15 req/min, 500 req/day | `gemini-3.5-flash-lite`, `gemini-3.8-flash` | **Yes** (outside the EU/UK; includes Turkey) | Last-resort fallback only. Daily limit is too low for this project |
+| OpenRouter `:free` | No | 20 req/min, **50 req/day** (1,000/day after a $10 top-up) | Varies | Depends on the model | Not recommended (daily limit) |
+| Cerebras | **Yes** | $5 trial credit, expires in 30 days | `gpt-oss-120b`, `qwen-3.8-27b` | No | No permanent free tier. Left out |
+
+**Important notes:**
+- Groq **removed** `llama-3.3-70b-versatile` and `llama-3.1-8b-instant` **in August 2026**. Do not use model names from old tutorials.
+- Gemini's free tier shrank considerably in 2026: Pro models were removed entirely, and the newest Flash model's daily limit dropped to 20 requests. "1,500 requests/day" figures on the internet are outdated.
+- Groq's 8K tokens/min limit applies to **input + output** combined. One Developer `fix` call (~4–5K input + 4K `max_tokens`) can fill it on its own, so Groq is a fallback for the Developer, not the primary.
+- On the Mistral and Gemini free tiers **your prompts may be used for model training**. Fine for a course project. If you use the system day to day with your own (private) code, turn the opt-out off on Mistral or use a paid provider for that work.
+
+### 9.3 Paid options (only if the gap is really large)
+Assume a single run uses roughly **~14K input + ~6K output tokens** (analysis ~2K, code ~3K, tests ~3K, each fix round ~4–5K).
+
+| Provider / model | Price (per 1M tokens, input / output) | Est. per run | Benchmark (300 runs, §15) | Note |
+|---|---|---|---|---|
+| **DeepSeek V4 Flash** | ~$0.14 / $0.28 (some sources quote $0.30 / $1.20 at peak hours for V4.1 Flash) | < 1 cent | ~$1–3 | Best price/performance. OpenAI-compatible API. A $5 top-up covers the whole project |
+| DeepSeek V4 Pro | ~$1.74 / $3.48 (lower with promotions) | ~2–3 cents | ~$7–9 | For hard tasks |
+| **Claude Sonnet 5.5** | $2 / $10 | ~9 cents | ~$27 | Highest-quality candidate. Mainly for the Developer role |
+| Claude Haiku 5.5 | $0.10 / $0.50 (prompts under 100K tokens; $0.50 / $2.50 above) | < 1 cent | < $1 | Cheap Claude option for Analyst/QA |
+
+**Recommendation:**
+1. Development and daily use run **entirely on the free pool**.
+2. If a paid model beats the free ones **clearly** on hidden tests in the tournament (§9.5) (mean gap ≥ 10 points **and** the two models' mean ± std ranges do not overlap), only the **Developer** role moves to that model. Analyst and QA can stay free.
+3. If spreading the benchmark over several days of free quota becomes a problem, a $5 DeepSeek top-up is the cheapest way out.
+
+**Claude (Anthropic) caveats:**
+- **Sampling parameters:** Sonnet 5.5 and Haiku 5.5 return a **400 error** if `temperature`/`top_p`/`top_k` are set to non-default values. In addition, from API version `2026-10-21` on these parameters return 400 on **all** Claude models. Therefore every model of the `anthropic` provider is configured with `supports_temperature: false`, and the model factory never sends the parameter.
+- **Forced tool calls:** On Sonnet 5.5, `tool_choice` `any` / `tool` (forcing a specific tool) returns 400. Some structured output methods work by forcing a tool, so the structured output method for Anthropic models is `json_schema` (§9.7, §13). The probe step (§9.5) verifies this as well.
+
+### 9.4 Suggested starting assignment (before the tournament)
+
+| Role | Primary | Fallback 1 | Fallback 2 | Rationale |
+|---|---|---|---|---|
+| Analyst | Groq `openai/gpt-oss-20b` | Mistral Medium | Gemini Flash-Lite | Short, structuring work; speed matters |
+| Developer | Mistral **Codestral** | NIM (Kimi K2.6) | Groq `openai/gpt-oss-120b` | Code-specialized model + most generous token budget; Groq last because of its tokens/min limit |
+| QA | NVIDIA NIM (Kimi K2.6 or Qwen) | Groq `qwen/qwen3.6-27b` | Mistral Medium | A different model family from the Developer |
+
+> To keep the Developer and QA from landing on the same model family at the same time, the factory skips, while walking the fallback chain, the family the other role is using **in that run** (e.g. if the Developer fell back to Kimi, QA moves to Qwen).
+
+### 9.5 Model tournament (first step of Phase 3)
+Commands `devteam models probe` and `devteam models tournament`:
+
+1. **Probe (capability test):** For every candidate model, a single call checks (a) whether a connection can be made, (b) whether it can return the `Spec` schema as valid JSON with `with_structured_output` (first the `json_schema` method, then `function_calling`), (c) latency and token count. A model that cannot reliably do structured output with any method is eliminated. The working method is written to the config.
+2. **Tournament:** **6 tasks** from the benchmark (2 easy, 2 medium, 2 hard); each candidate model runs **3 times** per task **in the Developer role** (other roles fixed), i.e. 18 runs per model. Measured: success on hidden tests (mean ± std), number of fix rounds, time, tokens.
+3. The same is done for the QA role. For QA, the metric is the rate at which it catches **deliberately buggy reference solutions** (mutation testing). 3 mutants are prepared by hand per task (e.g. an off-by-one boundary, wrong ordering, a missing exception).
+4. Results go to `benchmark/results/tournament.csv`. The winners go into `config.yaml`. This table is the answer to "why did we choose this model?" in the report.
+
+> **Why 6 × 3?** With 5 tasks × 1 run, a single task is worth 20 points; a "10 point gap" is the noise of half a task. With 18 runs, one run is worth ~5.5 points and the repetitions make the spread measurable. With 4–5 candidates the total is ~90 runs, which fits into 1–2 days of free quota.
+
+### 9.6 Rate limits and quota management
+- **Client-side limiter (written by us):** For every `provider:model`, two token buckets: requests per minute and tokens per minute (from the config). Before a request, the estimated tokens (`input + max_tokens`) are taken from the bucket and corrected with the real usage when the response arrives. If the quota would run out, the request waits. LangChain's `InMemoryRateLimiter` only limits requests per second, so it is not enough on its own; it can only serve as the RPS layer.
+- **429 handling:** Exponential backoff honoring the `retry-after` header (`tenacity`), at most 3 tries. Then move to the next model in the fallback chain (LangChain `with_fallbacks`). The SDKs' own automatic retries are disabled with `max_retries=0` so the two retry layers do not multiply.
+- **Daily quota tracking:** Each provider's daily usage is counted in `runs/quota.sqlite`. A model close to its daily limit is automatically moved to the end of the chain for that day.
+- **Run budget:** If `token_budget_per_run` is exceeded, the run becomes `aborted`.
+
+### 9.7 Model factory
+LangChain has ready-made integrations for Mistral, Groq, Gemini, Anthropic and DeepSeek. NVIDIA NIM is OpenAI-compatible, so it connects via `init_chat_model(..., model_provider="openai", base_url=...)`.
+
+```python
+from langchain.chat_models import init_chat_model
+
+def build(spec: ModelSpec, *, fix_mode: bool = False) -> BaseChatModel:
+    kwargs = {"max_tokens": spec.max_tokens, "max_retries": 0}   # we handle retries (§9.6)
+    if spec.supports_temperature:                    # always False for anthropic
+        kwargs["temperature"] = spec.fix_temperature if fix_mode and spec.fix_temperature else spec.temperature
+    if spec.provider == "nvidia":                     # OpenAI-compatible endpoint
+        return init_chat_model(spec.model, model_provider="openai",
+                               base_url="https://integrate.api.nvidia.com/v1",
+                               api_key=settings.nvidia_api_key, **kwargs)
+    return init_chat_model(f"{spec.provider}:{spec.model}", **kwargs)
+    # e.g. "mistralai:codestral-latest", "groq:openai/gpt-oss-20b",
+    #      "deepseek:deepseek-v4-flash", "anthropic:claude-sonnet-5-5"
+
+def structured(role: str, schema: type[BaseModel], *, fix_mode: bool = False):
+    # Each model is first wrapped with ITS OWN structured-output method, then the
+    # fallback chain is built. Each provider uses the method that works for it
+    # (anthropic: json_schema).
+    chain = [
+        limited(s, build(s, fix_mode=fix_mode)
+                .with_structured_output(schema, method=s.structured_method, include_raw=True))
+        for s in settings.models[role]
+    ]
+    return chain[0].with_fallbacks(chain[1:]) if len(chain) > 1 else chain[0]
+```
+
+> `limited(...)` is a small `RunnableLambda` wrapper that puts the §9.6 token bucket around the call. With `include_raw=True` parsing errors do not raise; they come back in the `parsing_error` field. So **network/quota errors** trigger a switch along the fallback chain, while **schema errors** trigger the single repair call of §9.8.
+
+### 9.8 Structured output reliability
+- First `with_structured_output` is tried with the model's `structured_method` from the config.
+- On a Pydantic validation error, **one** repair request is made with the error message. If that fails too, the node emits an `error` event and the run becomes `aborted`. There is no endless repair loop.
+- Extra check for code fields: if `ast.parse(code)` fails, that also triggers a repair (not counted as an attempt, but counted by the token counter).
+- Models that do not support structured output are already eliminated in the probe step (§9.5).
+
+### 9.9 Temperature settings
+On models that support it: Analyst 0.2, Developer 0.2 (0.4 in fix mode, so it does not repeat the same mistake), QA 0.3. On models that do not (all Claude models) the parameter is never sent; in fix mode, variety comes from including a short summary of the previous attempt in the prompt together with a "do not repeat the same approach" instruction.
+
+---
+
+## 10. Interfaces
+
+### 10.1 CLI (daily use)
+With `typer` + `rich`:
+```
+devteam run "Write a function that finds the 5 most frequent words in a text"
+devteam run "..." --yes            # skip spec approval (examples_trusted = False)
+devteam run "..." --out ./output --max-attempts 5
+devteam history                    # past runs (SQLite)
+devteam show <run_id>              # details of a run
+devteam sandbox build | check      # build the image / check Docker
+devteam models probe | tournament  # §9.5
+devteam bench --config F --repeats 3
+```
+Live view: one line per node (spinner → ✓/✗), a short event message underneath, and at the end a token/time summary and the path of the output folder.
+
+### 10.2 Streamlit (demo)
+- **Input field** and a "Require spec approval" toggle.
+- **Live timeline:** one `st.status` block per agent, with input/output summaries inside and the full prompt/response in expandable panels.
+- **Spec approval screen:** function signature, examples table, edge cases, assumptions. "Approve" or "Revise" (free text) buttons. Works with `interrupt` + `Command(resume=...)`; the `thread_id` is kept in `st.session_state`.
+- **Verification panel:** stage by stage (syntax ✓, lint ✓, types ✗ …), a test table (passed/failed/`contested`), truncated error output.
+- **Attempt history:** for every round, a diff of the relevant file against its previous version (`difflib.HtmlDiff` or `st.code(..., language="diff")`). The most effective way to show in the demo that the system "fixes itself".
+- **Result:** code viewer, zip via `st.download_button`, token/time/model usage summary.
+- **History page:** previous runs (a separate page via `st.navigation`).
+
+**Execution model (v1.2 decision): no thread, synchronous streaming.** The graph runs directly inside the Streamlit script in a `for update in graph.stream(...)` loop, and every update is written to the matching `st.status` / `st.empty()` placeholder. Rationale:
+- Streamlit reruns the script from the top on every interaction. A background thread + queue setup constantly fights this model (threads cannot write to the UI, polling with `st.fragment(run_every=...)` is needed, half-finished threads pile up).
+- The flow naturally splits into two parts: up to the `interrupt` (Analyst) and from `resume` to the end (production + verification). The only moment the user clicks is the `interrupt`, and by then the stream has already ended. When "Approve" is clicked the script reruns, `Command(resume=...)` is sent with the `thread_id`, and the second stream starts.
+- Refreshing the page does not lose state, because everything is in the SQLite checkpointer (§7). On reload the last state is drawn with `graph.get_state(cfg)`.
+
+### 10.3 Why Streamlit? (alternatives considered)
+
+| Option | Pros | Cons | Decision |
+|---|---|---|---|
+| **Streamlit** | Pure Python, the team already knows it, `st.status`/`st.code`/`st.download_button` cover almost everything out of the box, a demo is ready in a week | Rerun model; weak for long-running work and real-time push | **Chosen** (the synchronous model in §10.2 neutralizes its weak spot) |
+| Chainlit | Shows LangGraph steps as a ready-made "step" tree, ready-made approval message for `interrupt` | Locked into a chat UI; custom panels such as the test table, diff panel and stage indicator are hard | Would be chosen for a chat product |
+| Gradio | Fast, `gr.Code`, shareable link | Multi-panel, stateful screens (approve → continue) are more work than in Streamlit | Not needed |
+| NiceGUI | Real async + websockets; live updates feel natural | Less known, weaker docs, learning cost for the team | In v2 if "productization" is needed |
+| FastAPI + React/Next.js | Most flexible, most professional look | Two languages, two projects; the UI alone would take 1.5–2 of the 4 weeks | Too much for 4 weeks |
+
+**Summary:** For a 4-week project aimed at a demo and a report, Streamlit is the lowest-risk choice. The UI's only job is to show graph events; all logic stays in `src/devteam`, so switching to another interface later only means changing the `app/` folder.
+
+---
+
+## 11. Persistence and logging
+
+| What | Where | Purpose |
+|---|---|---|
+| Graph checkpoints | `runs/checkpoints.sqlite` (LangGraph `SqliteSaver`) | Resume after `interrupt`, history, debugging |
+| Event stream | `runs/<run_id>/events.jsonl` | Replaying the UI, report |
+| Outputs | `runs/<run_id>/output/` + zip | Download |
+| LLM calls | `runs/<run_id>/llm/*.json` (prompt, response, tokens, time) | Prompt improvement |
+| Quota counter | `runs/quota.sqlite` | Daily limit tracking (§9.6) |
+| LangSmith | optional, if `LANGSMITH_API_KEY` is set | Visual tracing |
+
+Secrets (`MISTRAL_API_KEY`, `GROQ_API_KEY`, `NVIDIA_API_KEY`, `GOOGLE_API_KEY`, `DEEPSEEK_API_KEY`, `ANTHROPIC_API_KEY` etc.) live only in the `.env` file, which is in `.gitignore` and never written to logs. Request headers are not recorded when LLM calls are logged.
+
+---
+
+## 12. Folder structure
+
+```
+ai-software-dev/
+├── pyproject.toml                 # package metadata + ruff / mypy / pytest settings
+├── requirements.txt               # Python version note + every dependency (pip install -r)
+├── .env.example
+├── config.yaml
+├── README.md
+├── LICENSE
+├── .pre-commit-config.yaml
+├── docs/
+│   └── ai-software-dev.md         # this document
+├── docker/
+│   ├── sandbox.Dockerfile
+│   └── runner.py                  # in the container: syntax → imports → ruff → mypy → pytest; report to stdout
+├── src/devteam/
+│   ├── __init__.py
+│   ├── settings.py                # config.yaml + .env → Pydantic Settings
+│   ├── state.py                   # DevState, Event, Usage, Snapshot
+│   ├── schemas.py                 # Spec, CodeArtifact, TestArtifact, VerifyReport ...
+│   ├── graph.py                   # node registration, edges, compile
+│   ├── ports.py                   # agent/sandbox interfaces (Protocol) + fix contexts
+│   ├── routing.py                 # route_after_verify, dispute arbitration, stagnation, best score (pure functions)
+│   ├── events.py                  # event creation
+│   ├── llm/
+│   │   ├── factory.py             # build, structured, fallbacks
+│   │   ├── rate_limit.py          # per-model request + token buckets
+│   │   ├── quota.py               # daily quota tracking (SQLite)
+│   │   └── usage.py               # token counter, budget check
+│   ├── agents/
+│   │   ├── base.py                # shared: load prompt → call → validate → repair
+│   │   ├── analyst.py
+│   │   ├── developer.py
+│   │   └── qa.py
+│   ├── prompts/
+│   │   ├── analyst.md
+│   │   ├── developer_write.md
+│   │   ├── developer_fix.md
+│   │   ├── qa_write.md
+│   │   └── qa_fix.md
+│   ├── execution/
+│   │   ├── sandbox.py             # DockerSandbox, SubprocessSandbox (fallback)
+│   │   ├── example_tests.py       # Spec.examples → test_examples.py
+│   │   ├── test_sources.py        # source code of failing tests for the Developer
+│   │   └── report.py              # runner JSON → VerifyReport, truncation
+│   ├── nodes/                     # graph nodes: connect agents + execution to the state
+│   │   ├── analysis.py
+│   │   ├── production.py
+│   │   ├── verification.py
+│   │   └── finalize.py
+│   ├── testing/                   # fake agents + fake sandbox (Phase 2), demo
+│   │   ├── fakes.py
+│   │   └── demo.py
+│   └── cli.py
+├── app/
+│   └── streamlit_app.py
+├── benchmark/
+│   ├── tasks/
+│   │   ├── 001_top_words/
+│   │   │   ├── task.yaml          # request, difficulty, category, function_name, signature
+│   │   │   ├── hidden_test.py     # hidden tests written by humans
+│   │   │   └── mutants/           # deliberately buggy solutions for the QA tournament (§9.5)
+│   │   └── ...
+│   ├── run_bench.py
+│   └── results/
+├── tests/                         # the system's OWN tests
+│   ├── test_schemas.py
+│   ├── test_routing.py            # every routing branch + dispute arbitration + best score
+│   ├── test_example_tests.py
+│   ├── test_report_parsing.py
+│   ├── test_rate_limit.py
+│   ├── test_sandbox_security.py   # §8.5 bad programs (needs Docker, marked)
+│   └── test_graph_fake_llm.py     # end-to-end flow with a fake LLM
+└── runs/                          # .gitignore
+```
+
+---
+
+## 13. Configuration (`config.yaml`)
+
+```yaml
+workflow:
+  max_attempts: 3
+  max_spec_revisions: 2
+  max_disputes_per_test: 2         # once reached, the test becomes "contested" (§5.3)
+  require_spec_approval: true
+  stagnation_detection: true
+  recursion_limit: 30
+  token_budget_per_run: 60000      # exceeding it marks the run "aborted"
+
+models:                             # each role: ordered list = primary + fallbacks
+  analyst:
+    - { provider: groq,      model: "openai/gpt-oss-20b",    temperature: 0.2, max_tokens: 2500, structured_method: json_schema }
+    - { provider: mistralai, model: "mistral-medium-latest", temperature: 0.2, max_tokens: 2500, structured_method: function_calling }
+    - { provider: google_genai, model: "gemini-3.5-flash-lite", temperature: 0.2, max_tokens: 2500, structured_method: json_schema }
+  developer:
+    - { provider: mistralai, model: "codestral-latest",     temperature: 0.2, fix_temperature: 0.4, max_tokens: 4000, structured_method: function_calling }
+    - { provider: nvidia,    model: "moonshotai/kimi-k2.6", temperature: 0.2, fix_temperature: 0.4, max_tokens: 4000, structured_method: json_schema }
+    - { provider: groq,      model: "openai/gpt-oss-120b",  temperature: 0.2, fix_temperature: 0.4, max_tokens: 4000, structured_method: json_schema }
+    # paid options (can be moved up based on the tournament):
+    # - { provider: deepseek,  model: "deepseek-v4-flash", temperature: 0.2, fix_temperature: 0.4, max_tokens: 4000, structured_method: function_calling }
+    # - { provider: anthropic, model: "claude-sonnet-5-5", supports_temperature: false, max_tokens: 4000, structured_method: json_schema }
+  qa:
+    - { provider: nvidia,    model: "moonshotai/kimi-k2.6",  temperature: 0.3, max_tokens: 4000, structured_method: json_schema }
+    - { provider: groq,      model: "qwen/qwen3.6-27b",      temperature: 0.3, max_tokens: 4000, structured_method: json_schema }
+    - { provider: mistralai, model: "mistral-medium-latest", temperature: 0.3, max_tokens: 4000, structured_method: function_calling }
+    # - { provider: anthropic, model: "claude-haiku-5-5", supports_temperature: false, max_tokens: 4000, structured_method: json_schema }
+
+# structured_method values are initial guesses; "devteam models probe" verifies and updates the working method.
+
+rate_limits:                        # update with the values from each console
+  "groq:openai/gpt-oss-120b":   { rpm: 30, tpm: 8000,   rpd: 1000, tpd: 200000 }
+  "groq:openai/gpt-oss-20b":    { rpm: 30, tpm: 8000,   rpd: 1000, tpd: 200000 }
+  "mistralai:*":                { rpm: 60, tpm: 500000 }
+  "nvidia:*":                   { rpm: 40 }
+  "google_genai:gemini-3.5-flash-lite": { rpm: 15, rpd: 500 }
+
+sandbox:
+  backend: docker                   # docker | subprocess (development only)
+  image: "devteam-sandbox:1"
+  total_timeout_s: 60
+  per_test_timeout_s: 5
+  memory: "256m"
+  cpus: 1
+  pids_limit: 64
+  tmpfs_size: "64m"
+  max_output_bytes: 65536
+  log_max_size: "1m"
+
+policy:
+  allowed_imports: stdlib           # v2: [stdlib, "numpy", ...]
+  banned_modules: [os, subprocess, socket, shutil, ctypes, multiprocessing, threading, importlib, pickle, signal, pathlib]
+  mypy_strict: true
+
+benchmark:
+  repeats: 3                        # how many times each task runs (§15)
+  require_spec_approval: false      # no approval in the benchmark → examples_trusted = False
+```
+
+> Every model id is checked at start-up against the provider's `/models` endpoint (`devteam models probe`). If a configured model is not listed, the app warns before starting. This gives early warning about model removals.
+>
+> `sys` was removed from the banned list in v1.2 (for legitimate uses such as `sys.maxsize` and `sys.setrecursionlimit`). `pathlib` was added because v1 has no file system access (§1.2). The banned list is not a security boundary; it is early feedback (§5.2).
+
+---
+
+## 14. Technology stack
+
+| Layer | Choice | Note |
+|---|---|---|
+| Language | Python 3.12 | |
+| Dependencies | `pip` + `requirements.txt` (pinned versions), `pyproject.toml` for package metadata and tool settings | Standard tooling, nothing extra to install |
+| Orchestration | `langgraph`, `langgraph-checkpoint-sqlite` | |
+| LLM interface | `langchain`, `langchain-mistralai`, `langchain-groq`, `langchain-openai` (for NVIDIA NIM), `langchain-google-genai`; optional: `langchain-deepseek`, `langchain-anthropic` | Provider-agnostic via `init_chat_model` |
+| Schemas / config | `pydantic`, `pydantic-settings`, `pyyaml` | |
+| Sandbox | Docker Desktop + `docker` (Python SDK) | |
+| Inside the container | `pytest`, `pytest-timeout`, `ruff`, `mypy` | |
+| Resilience | `tenacity` | 429 / transient errors |
+| CLI | `typer`, `rich` | |
+| UI | `streamlit` | Rationale in §10.3 |
+| Project's own quality | `pytest`, `ruff`, `mypy`, `pre-commit` | The project must follow the rules it imposes |
+| Tracing (optional) | LangSmith | |
+
+---
+
+## 15. Evaluation (benchmark)
+
+"Tests passed" means **it passed the tests it wrote itself**. The real question is whether the code is actually correct. To measure that:
+
+### 15.1 Task set
+- **20 tasks** at three difficulty levels: 7 easy (word counting, palindrome), 8 medium (Roman numeral conversion and validation, interval merging, simple expression parsing), 5 hard (a function with LRU-like logic, calendar overlap, Dijkstra).
+- Every task has a `hidden_test.py`. We write these tests (AI assistance is fine, but they must be **reviewed by a human**). The system never sees them.
+- Hidden tests call the function by the name fixed in the task file, not by the name in the spec. Therefore in benchmark mode the Analyst is **given** the `function_name` and signature. What is measured is the correctness of the logic, not "naming consistency".
+- Hidden tests run after the run finishes, in a **separate, clean container**, with only the generated `solution.py` + `hidden_test.py`.
+- There is no spec approval in the benchmark, so it runs with `examples_trusted = False` (§4.2, §5.3).
+
+### 15.2 Configurations (ablation)
+
+| Code | Configuration | What it proves |
+|---|---|---|
+| B0 | Single LLM call, code only | Baseline |
+| B1 | Single agent: code + tests + fix loop | Contribution of the loop |
+| F-see | Full system, but QA **sees the code** | Experimental evidence for §2 item 1 |
+| F | Full system (this design) | Main result |
+| F-noex | Full system, example tests off | Contribution of the example tests |
+
+### 15.3 Repetition and statistics
+- LLM output is not deterministic, so every (task, configuration) pair runs **3 times**.
+- Reported value: mean ± standard deviation of the success rate (over the 3 repetitions), plus a per-task "passed k out of 3" table.
+- Differences between configurations are compared pairwise on the same tasks (e.g. per-task difference and a sign test for F vs F-see). With 20 tasks statistical power is limited; the report says so explicitly.
+
+### 15.4 Quota and cost budget
+
+| Item | Calculation | Total |
+|---|---|---|
+| Number of runs | 20 tasks × 5 configurations × 3 repetitions | 300 runs |
+| Tokens (full system) | ~20K tokens / run (B0 much less) | ~5M tokens |
+| Groq capacity | 200K tokens/day/model | Groq handles ~10 runs a day; **it cannot carry the benchmark** |
+| Mistral capacity | ~1 billion tokens/month, ~1 request/s | Easily carries most of the load |
+
+**Plan:** During the benchmark the Analyst role also moves to Mistral (or NIM); Groq stays a fallback only. If that is still not enough, or time gets tight, a $5 DeepSeek top-up is made (300 runs ≈ $1–3). The benchmark starts at least 7 days before delivery; because of quotas it may take 2–3 days.
+
+### 15.5 Metrics
+- **Success rate on hidden tests** (main metric, mean ± std)
+- Success rate on the system's own tests → the gap between the two is the "self-deception rate"
+- Average number of fix rounds, total tokens, total time
+- Distribution of failure types (which stage failed), number of `contested` tests
+
+Results are written to `benchmark/results/` as CSV. A chart with error bars is produced for the report and the presentation.
+
+---
+
+## 16. Development plan
+
+With AI assistance each phase will probably take less time than estimated. **Exit criteria**, not the calendar, are what count. A phase is not left until its criteria are met. The weeks are targets only.
+
+| Phase | Target week | Owner | Content | Exit criterion |
+|---|---|---|---|---|
+| **0. Setup** | Week 1 (26–29 Nov) | Both | Repo, `pyproject.toml`, `requirements.txt`, `pre-commit`, `.env`, API keys (Mistral, Groq, NVIDIA NIM, Gemini), Docker check | `pip install -r requirements.txt` and `pytest` work; `docker run hello-world` works; a test request to every provider returns |
+| **1. Sandbox** | Weeks 1–2 | **A** | `sandbox.Dockerfile`, `runner.py`, `DockerSandbox`, report parsing | Hand-written correct code "passes", buggy code returns the right `stage_failed`; all 9 bad programs in §8.5 are harmless |
+| **2. Graph skeleton** ✅ | Weeks 1–2 | **B** | `schemas`, `state`, `routing`, `graph`, example test generator; **fake LLM** (scripted answers) | One test per routing branch; with the fake LLM the scenarios "passed first time", "passed in round 2", "failed after 3 rounds", "dispute accepted", "dispute → contested", "stagnation" run end to end; no money spent |
+| **6a. Benchmark tasks** | Weeks 1–3 (parallel) | **A** | 20 tasks + `hidden_test.py` + mutants for the tournament | Every hidden test passes 100% against a hand-written reference solution; every mutant fails at least one hidden test |
+| **3. Real agents** | Weeks 2–3 (≤ 10 Dec) | **B** | Model factory, rate limiter and quota tracking; **model probe + tournament** (§9.5); prompts; structured output + repair | Tournament table produced and models chosen per role; 5 simple tasks run end to end; token usage is logged |
+| **4. CLI + persistence** | Week 3 | **A** | `typer` commands, SQLite checkpoint, spec approval via `interrupt`, output folder and zip | Ready for daily use: `devteam run "..."` does the whole job |
+| **6b. Benchmark run** | Weeks 3–4 (starts 15 Dec at the latest) | **A** | `run_bench.py`, 5 configurations × 3 repetitions | Results table and chart with error bars ready |
+| **5. Streamlit** | Weeks 3–4 | **B** | All panels in §10.2 (synchronous streaming model) | The demo scenario (§18) can be played through the UI without interruption |
+| **7. Polish** | Week 4 (≤ 22 Dec) | Both | README (setup and architecture), prompt improvements (based on benchmark failures), demo rehearsal, report | Someone following the README on a clean machine gets the system running in 15 minutes |
+
+**Division of work:** A = sandbox, benchmark, CLI (the deterministic, test-heavy side). B = graph, agents, LLM layer, UI. The contract between the two sides is `schemas.py`; it is frozen together at the end of Phase 0.
+
+**What gets cut if time runs short (in order):**
+1. The Streamlit history page and the expandable prompt panels (the diff panel and spec approval **stay**).
+2. The F-noex configuration.
+3. Task count from 20 to 15 (keeping the difficulty mix).
+4. **Never cut:** the F vs F-see comparison. It is the project's main thesis.
+
+### If time allows (v2 candidates, in priority order)
+1. **Reviewer agent:** after the tests pass, a readability and unnecessary-complexity review. Its contribution is measured with the benchmark.
+2. **Property-based tests:** QA is allowed to use `hypothesis` (added to the image).
+3. **Coverage threshold:** if `solution.py` coverage with `pytest-cov` is < 90%, feed "missing branches" back to QA.
+4. **Whitelisted packages:** `numpy`, `pandas` etc., pre-installed in the image.
+5. **Warm container pool:** to reduce container start-up latency on Windows.
+6. Support for **multiple public functions / classes**.
+7. **VS Code integration:** generate a function from a selected comment (for daily use).
+
+---
+
+## 17. Risks and mitigations
+
+| Risk | Likelihood | Impact | Mitigation |
+|---|---|---|---|
+| Free quotas are not enough | High | Medium | Spread roles across providers, token-bucket limiter, daily quota tracking, fallback chain; benchmark load on Mistral; last resort a $5 DeepSeek top-up (§15.4) |
+| A provider removes a model / changes its free tier | High (happened at Groq, Gemini and Cerebras in 2026) | Medium | Model ids in the config; probe at start-up; at least 2 fallbacks from different providers per role |
+| Prompts are used for training on free tiers | Certain (Mistral, Gemini) | Low (course work) / Medium (private personal code) | Opt-out on Mistral; paid provider for sensitive work |
+| A model breaks structured output | Medium | Medium | Per-model `structured_method`, Pydantic validation + one repair + `ast.parse` check |
+| Provider-specific API restrictions (e.g. Claude returns 400 for `temperature` or forced `tool_choice`) | Medium | Medium | `supports_temperature` and `structured_method` config fields; verified in the probe step |
+| QA and the Developer share the same misunderstanding | Medium | High | Different model families, user-approved example tests, measurement with hidden tests |
+| The Analyst's example is wrong and there is no approval (benchmark/`--yes`) | Medium | Medium | `examples_trusted = False` → example tests can be disputed, `contested` mechanism |
+| Two agents deadlock on the same test | Medium | Low | `max_disputes_per_test`, `contested` marking (§5.3) |
+| The loop produces inconsistent code (fixes one test, breaks another) | Medium | Medium | Keep the best attempt (ratio-based score), "do not break passing tests" rule in the fix prompt, stagnation detection |
+| Benchmark results are noisy | High | Medium | 3 repetitions, mean ± std, pairwise per-task comparison (§15.3) |
+| Docker Desktop is off / WSL problem | Medium | High | `ping` at start-up, clear error message, `devteam sandbox check` |
+| Generated code harms the host | Low | Very high | §8 isolation, no writable host mount, log limit + §8.5 acceptance tests in CI |
+| Schedule slips (4 weeks) | Medium | High | Parallel division of work, weekly targets, a pre-agreed cut list (§16) |
+| Scope creep | Medium | Medium | v1/v2 split (§1, §16), phase exit criteria |
+| Turkish requests confuse the prompts | Low | Low | Prompts in English; user-facing fields in the request's language |
+
+---
+
+## 18. Demo scenario (5–7 minutes)
+
+1. **Easy task, success on the first try** (~1 min): "A function that finds the 5 most frequent words in a text." Show the spec approval screen (assumptions: case, punctuation, ordering on ties). Show the Developer and QA running in parallel, the verification stages and the download.
+2. **Medium task, fix loop** (~2 min): "A function that converts a Roman numeral to an integer and raises ValueError on invalid input." Usually one edge case fails on the first try (e.g. `"IIII"`). Show the router sending the work to the Developer and the diff panel. *(In case the LLM gets it right the first time during the live demo, a recording of this scenario is made beforehand; it can be replayed from the checkpoint.)*
+3. **Security** (~1 min): Run one of the sandbox acceptance tests live (infinite loop or network access) and show that the container is stopped.
+4. **Results** (~2 min): Benchmark chart (with error bars). The success increase B0 → B1 → F and especially the **gap between F-see and F** ("what happens if the test writer sees the code").
+
+---
+
+## 19. Open decisions
+
+| Decision | Default | When it is settled |
+|---|---|---|
+| Model per role | Starting assignment in §9.4 | Phase 3, based on the model tournament |
+| `structured_method` per model | Guesses in §13 | Phase 3, based on the probe results |
+| Is `mypy --strict` blocking? | Yes | Phase 3; if it causes needless loops, only `--disallow-untyped-defs` |
+| Is spec approval on by default? | On (turned off with `--yes` in the CLI) | — |
+| Will a paid model be used? | No | Only for the Developer role if the tournament shows a gap of ≥ 10 points on hidden tests with non-overlapping spread ranges (first candidate DeepSeek V4 Flash, then Claude Sonnet 5.5) |
+| Benchmark repetitions | 3 | At the start of Phase 6b, depending on quota (at least 2) |
+| UI | Streamlit, synchronous streaming | Settled (§10.3) |
+
+---
+
+## References
+
+Limits and prices change often. The secondary sources below are readings from September–November 2026. Each provider's own console is authoritative for exact values.
+
+- Groq rate limits (official): https://console.groq.com/docs/rate-limits
+- Groq supported models (official): https://console.groq.com/docs/models
+- Groq model deprecations (official): https://console.groq.com/docs/deprecations
+- Groq free tier limits: https://www.developersdigest.tech/models/free-api/groq
+- Mistral Free/Experiment plan (official help page): https://help.mistral.ai/en/articles/455206-how-can-i-try-the-api-for-free-with-the-experiment-plan
+- Mistral free tier overview: https://www.developersdigest.tech/models/free-api/mistral
+- Gemini free tier limits (October 2026): https://imisofts.com/blog/gemini-api-free-tier-limits/
+- Gemini free models (November 2026): https://www.aifreeapi.com/en/posts/google-gemini-api-free-tier
+- Cerebras trial tier (official): https://inference-docs.cerebras.ai/support/rate-limits
+- NVIDIA NIM FAQ (official): https://docs.api.nvidia.com/nim/docs/faq
+- Free LLM API comparison (November 2026): https://www.requesty.ai/blog/free-llm-apis
+- DeepSeek pricing (official): https://api-docs.deepseek.com/quick_start/pricing
+- Claude pricing and model features (official): https://platform.claude.com/docs/en/about-claude/pricing
+- LangGraph documentation (interrupt, checkpointer, parallel branches): https://langchain-ai.github.io/langgraph/
+- Docker SDK for Python (`containers.run`, `LogConfig`): https://docker-py.readthedocs.io/
+- Streamlit (`st.status`, `st.navigation`): https://docs.streamlit.io/

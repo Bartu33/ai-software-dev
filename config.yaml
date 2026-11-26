@@ -1,0 +1,11 @@
+# Design doc §13. Phase 2 only uses the "workflow" section; the models,
+# rate_limits, sandbox and policy sections are added in later phases.
+
+workflow:
+  max_attempts: 3
+  max_spec_revisions: 2
+  max_disputes_per_test: 2         # once reached, the test becomes "contested" (§5.3)
+  require_spec_approval: true
+  stagnation_detection: true
+  recursion_limit: 30
+  token_budget_per_run: 60000      # enforced from Phase 3 on
