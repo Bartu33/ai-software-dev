@@ -1,5 +1,4 @@
-# Design doc §13. Phase 2 only uses the "workflow" section; the models,
-# rate_limits, sandbox and policy sections are added in later phases.
+# Design doc §13. The models and rate_limits sections are added in Phase 3.
 
 workflow:
   max_attempts: 3
@@ -9,3 +8,19 @@ workflow:
   stagnation_detection: true
   recursion_limit: 30
   token_budget_per_run: 60000      # enforced from Phase 3 on
+
+sandbox:
+  backend: docker                  # docker | subprocess (development only, NO isolation)
+  image: "devteam-sandbox:1"       # build with: python -m devteam.execution.sandbox build
+  total_timeout_s: 60
+  per_test_timeout_s: 5
+  memory: "256m"
+  cpus: 1
+  pids_limit: 64
+  tmpfs_size: "64m"
+  log_max_size: "1m"
+
+policy:
+  allowed_imports: []              # extra non-stdlib modules (v2); the stdlib is always allowed
+  banned_modules: [os, subprocess, socket, shutil, ctypes, multiprocessing, threading, importlib, pickle, signal, pathlib]
+  mypy_strict: true

@@ -4,8 +4,8 @@
 | | |
 |---|---|
 | **Project / repository name** | `ai-software-dev` |
-| **Version** | 1.3 (26 November 2026): document and code base switched to English; `requirements.txt` replaces `uv` / `.python-version` (changes in §2.1) |
-| **Previous versions** | 1.2 (26 November 2026): review fixes, sandbox holes closed, UI decision. 1.1 (22 November 2026): provider-agnostic LLM layer |
+| **Version** | 1.4 (26 November 2026): Phase 1 (Docker sandbox) implemented (changes in §2.1) |
+| **Previous versions** | 1.3: English code base, `requirements.txt`. 1.2: review fixes, sandbox holes closed, UI decision. 1.1 (22 November 2026): provider-agnostic LLM layer |
 | **Target delivery** | Working prototype + demo, by ~22 December 2026 at the latest |
 | **Platform** | Windows + Docker Desktop (WSL2 backend) |
 | **Language** | Python 3.12 |
@@ -59,6 +59,17 @@ The user types a one-sentence software request. The system runs it through a **f
 | 11 | — | Benchmark with hidden tests and ablation experiments | Quality is measured, not claimed |
 
 ### 2.1 Change log
+
+**v1.3 → v1.4 (Phase 1, sandbox)**
+
+| # | Change | Section |
+|---|---|---|
+| 1 | The Dockerfile and `runner.py` live in the package (`src/devteam/execution/`), so the image can be built from an installed package: `python -m devteam.execution.sandbox build` | §8.1, §12 |
+| 2 | Blocking lint rules narrowed to real errors only: `E9,F63,F7,F82` (unused imports etc. are style warnings) | §5.2 |
+| 3 | Import rule: any standard library module except the banned list, plus `policy.allowed_imports`; relative imports and `__import__()` are rejected | §5.2 |
+| 4 | pytest runs with `-s`, so output goes to the runner's size-capped pipe instead of pytest's in-memory capture (an endless `print` cannot exhaust memory) | §5.2 |
+| 5 | A test killed by the memory/PID limit, or a missing/unreadable JUnit file, is reported with a clear reason instead of an empty error | §5.2 |
+| 6 | The subprocess backend passes a minimal environment to the code, so API keys are never visible to it | §8.4 |
 
 **v1.2 → v1.3**
 
@@ -262,10 +273,10 @@ If the user approved the spec (`examples_trusted = True`), these tests are treat
 |---|---|---|---|
 | 1. Syntax | `ast.parse` | Yes | all files |
 | 2. Import safety | AST scan (banned modules: `os`, `subprocess`, `socket`, `shutil`, `ctypes` …, anything outside `allowed_imports`) | Yes | `solution.py` |
-| 3. Lint | `ruff check --no-cache --select E9,F` | Yes (real errors only: undefined names etc.) | all files |
-| 3b. Style | `ruff check --no-cache` (broad rule set) | No, reported only | `solution.py` |
+| 3. Lint | `ruff check --no-cache --isolated --select E9,F63,F7,F82` | Yes (real errors only: syntax, invalid comparisons, undefined names) | all files |
+| 3b. Style | `ruff check --no-cache --isolated --select E,W,F,B,UP,SIM` | No, reported only | `solution.py` |
 | 4. Types | `mypy --strict --cache-dir=/tmp/mypy` | Yes | `solution.py` only |
-| 5. Tests | `pytest -q --tb=short -p no:cacheprovider --timeout=5 --junitxml=/tmp/junit.xml` | Yes | test files |
+| 5. Tests | `pytest -q --tb=short -s -p no:cacheprovider --timeout=5 --junitxml=/tmp/junit.xml` | Yes | test files |
 
 > The AST import scan is not a security measure; it is an **early feedback** tool. The real security boundary is Docker (§8). We do not put security weight on a filter that is easy to bypass.
 
@@ -481,17 +492,20 @@ for update in graph.stream(Command(resume={"approved": True}), cfg, stream_mode=
 ## 8. Sandbox: Docker on Windows
 
 ### 8.1 Image
-`docker/sandbox.Dockerfile`:
+`src/devteam/execution/sandbox.Dockerfile`:
 ```dockerfile
 FROM python:3.12-slim
-RUN pip install --no-cache-dir "pytest==8.*" "pytest-timeout==2.*" "ruff==0.*" "mypy==1.*" \
- && useradd -u 1000 -m runner
+RUN pip install --no-cache-dir \
+        "pytest==9.2.0" "pytest-timeout==2.4.0" "ruff==0.17.6" "mypy==2.4.1" \
+ && useradd -u 1000 -m runner \
+ && mkdir /work && chown root:root /work
 COPY runner.py /opt/runner.py
 USER runner
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp
+WORKDIR /work
 ENTRYPOINT ["python", "/opt/runner.py"]
 ```
-The image is built once (`devteam sandbox build`). No packages are installed at run time; the network is off anyway. `HOME=/tmp` keeps tools from trying to write to the home directory on the read-only file system. Once Phase 1 is done, exact versions are pinned.
+The image is built once (`python -m devteam.execution.sandbox build`; `devteam sandbox build` once the CLI exists). No packages are installed at run time; the network is off anyway. `HOME=/tmp` keeps tools from trying to write to the home directory on the read-only file system. Tool versions are pinned to the same versions as the development environment.
 
 ### 8.2 Run parameters
 
@@ -761,9 +775,6 @@ ai-software-dev/
 ├── .pre-commit-config.yaml
 ├── docs/
 │   └── ai-software-dev.md         # this document
-├── docker/
-│   ├── sandbox.Dockerfile
-│   └── runner.py                  # in the container: syntax → imports → ruff → mypy → pytest; report to stdout
 ├── src/devteam/
 │   ├── __init__.py
 │   ├── settings.py                # config.yaml + .env → Pydantic Settings
@@ -790,7 +801,9 @@ ai-software-dev/
 │   │   ├── qa_write.md
 │   │   └── qa_fix.md
 │   ├── execution/
-│   │   ├── sandbox.py             # DockerSandbox, SubprocessSandbox (fallback)
+│   │   ├── sandbox.py             # DockerSandbox, SubprocessSandbox (fallback), image build/check
+│   │   ├── sandbox.Dockerfile     # sandbox image
+│   │   ├── runner.py              # in the container: syntax → imports → ruff → mypy → pytest; report to stdout
 │   │   ├── example_tests.py       # Spec.examples → test_examples.py
 │   │   ├── test_sources.py        # source code of failing tests for the Developer
 │   │   └── report.py              # runner JSON → VerifyReport, truncation
@@ -819,6 +832,7 @@ ai-software-dev/
 │   ├── test_routing.py            # every routing branch + dispute arbitration + best score
 │   ├── test_example_tests.py
 │   ├── test_report_parsing.py
+│   ├── test_runner.py             # runner stages with the real tools, via the subprocess backend
 │   ├── test_rate_limit.py
 │   ├── test_sandbox_security.py   # §8.5 bad programs (needs Docker, marked)
 │   └── test_graph_fake_llm.py     # end-to-end flow with a fake LLM
@@ -967,7 +981,7 @@ With AI assistance each phase will probably take less time than estimated. **Exi
 | Phase | Target week | Owner | Content | Exit criterion |
 |---|---|---|---|---|
 | **0. Setup** | Week 1 (26–29 Nov) | Both | Repo, `pyproject.toml`, `requirements.txt`, `pre-commit`, `.env`, API keys (Mistral, Groq, NVIDIA NIM, Gemini), Docker check | `pip install -r requirements.txt` and `pytest` work; `docker run hello-world` works; a test request to every provider returns |
-| **1. Sandbox** | Weeks 1–2 | **A** | `sandbox.Dockerfile`, `runner.py`, `DockerSandbox`, report parsing | Hand-written correct code "passes", buggy code returns the right `stage_failed`; all 9 bad programs in §8.5 are harmless |
+| **1. Sandbox** ✅ | Weeks 1–2 | **A** | `sandbox.Dockerfile`, `runner.py`, `DockerSandbox`, report parsing | Hand-written correct code "passes", buggy code returns the right `stage_failed`; all 9 bad programs in §8.5 are harmless |
 | **2. Graph skeleton** ✅ | Weeks 1–2 | **B** | `schemas`, `state`, `routing`, `graph`, example test generator; **fake LLM** (scripted answers) | One test per routing branch; with the fake LLM the scenarios "passed first time", "passed in round 2", "failed after 3 rounds", "dispute accepted", "dispute → contested", "stagnation" run end to end; no money spent |
 | **6a. Benchmark tasks** | Weeks 1–3 (parallel) | **A** | 20 tasks + `hidden_test.py` + mutants for the tournament | Every hidden test passes 100% against a hand-written reference solution; every mutant fails at least one hidden test |
 | **3. Real agents** | Weeks 2–3 (≤ 10 Dec) | **B** | Model factory, rate limiter and quota tracking; **model probe + tournament** (§9.5); prompts; structured output + repair | Tournament table produced and models chosen per role; 5 simple tasks run end to end; token usage is logged |
