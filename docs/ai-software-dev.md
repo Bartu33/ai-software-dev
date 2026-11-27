@@ -4,8 +4,8 @@
 | | |
 |---|---|
 | **Project / repository name** | `ai-software-dev` |
-| **Version** | 1.4 (26 November 2026): Phase 1 (Docker sandbox) implemented (changes in §2.1) |
-| **Previous versions** | 1.3: English code base, `requirements.txt`. 1.2: review fixes, sandbox holes closed, UI decision. 1.1 (22 November 2026): provider-agnostic LLM layer |
+| **Version** | 1.5 (27 November 2026): Phase 0 tooling: API keys from `.env`, provider ping, pre-commit (changes in §2.1) |
+| **Previous versions** | 1.4: Phase 1 (Docker sandbox) implemented. 1.3: English code base, `requirements.txt`. 1.2: review fixes, sandbox holes closed, UI decision. 1.1 (22 November 2026): provider-agnostic LLM layer |
 | **Target delivery** | Working prototype + demo, by ~22 December 2026 at the latest |
 | **Platform** | Windows + Docker Desktop (WSL2 backend) |
 | **Language** | Python 3.12 |
@@ -59,6 +59,15 @@ The user types a one-sentence software request. The system runs it through a **f
 | 11 | — | Benchmark with hidden tests and ablation experiments | Quality is measured, not claimed |
 
 ### 2.1 Change log
+
+**v1.4 → v1.5 (Phase 0, setup)**
+
+| # | Change | Section |
+|---|---|---|
+| 1 | `settings.py` reads the API keys from `.env` with `pydantic-settings` (`ApiKeys`, `SecretStr`); an empty or missing key means "not set". Real environment variables win over `.env` | §11, §12 |
+| 2 | `python -m devteam.llm.ping` sends one short request (`max_retries=0`) to every provider whose key is set (Groq `openai/gpt-oss-20b`, Mistral `codestral-latest`, NVIDIA NIM `nvidia/nemotron-3.5-lightning-30b-a3b`, Gemini `gemini-3.5-flash-lite`, DeepSeek `deepseek-flash`); providers without a key are skipped, a failing configured provider gives a non-zero exit code. This is the Phase 0 exit check, not the Phase 3 probe | §9.5, §12, §16 |
+| 3 | `.pre-commit-config.yaml` uses local `language: system` hooks for `ruff` and `mypy`, so the versions match `requirements.txt`; tests (Docker) are not part of pre-commit | §12, §14 |
+| 4 | The runner kills the tool's process group behind a `sys.platform` check, so `mypy --strict` passes on both Windows and Linux | §5.2 |
 
 **v1.3 → v1.4 (Phase 1, sandbox)**
 
@@ -785,6 +794,7 @@ ai-software-dev/
 │   ├── routing.py                 # route_after_verify, dispute arbitration, stagnation, best score (pure functions)
 │   ├── events.py                  # event creation
 │   ├── llm/
+│   │   ├── ping.py                # Phase 0: one test request per configured provider
 │   │   ├── factory.py             # build, structured, fallbacks
 │   │   ├── rate_limit.py          # per-model request + token buckets
 │   │   ├── quota.py               # daily quota tracking (SQLite)

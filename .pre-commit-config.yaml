@@ -1,0 +1,18 @@
+# Project's own quality gate (design §14). Install once: python -m pre_commit install
+# The hooks use the tools already installed in the active environment (language: system),
+# so their versions match requirements.txt. Tests (including the Docker ones) are not run here.
+repos:
+  - repo: local
+    hooks:
+      - id: ruff
+        name: ruff check
+        entry: python -m ruff check src tests
+        language: system
+        types: [python]
+        pass_filenames: false
+      - id: mypy
+        name: mypy --strict
+        entry: python -m mypy
+        language: system
+        types: [python]
+        pass_filenames: false

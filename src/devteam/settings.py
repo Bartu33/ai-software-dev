@@ -1,4 +1,4 @@
-"""Loading `config.yaml` (design §13).
+"""Loading `config.yaml` (design §13) and the API keys from `.env` (design §11).
 
 Phase 1 adds the `sandbox` and `policy` sections, Phase 2 uses `workflow`.
 Model and rate limit settings are added in Phase 3.
@@ -7,10 +7,11 @@ Model and rate limit settings are added in Phase 3.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class WorkflowSettings(BaseModel):
@@ -68,3 +69,37 @@ def load_settings(path: str | Path = "config.yaml") -> Settings:
         return Settings()
     data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
     return Settings.model_validate(data)
+
+
+class ApiKeys(BaseSettings):
+    """Provider API keys. `None` means the key is not set.
+
+    Real environment variables take precedence over the `.env` file. Keys are
+    `SecretStr`, so they do not show up in reprs, logs or tracebacks.
+    """
+
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    mistral_api_key: SecretStr | None = None
+    groq_api_key: SecretStr | None = None
+    nvidia_api_key: SecretStr | None = None
+    google_api_key: SecretStr | None = None
+    deepseek_api_key: SecretStr | None = None
+    anthropic_api_key: SecretStr | None = None
+    langsmith_api_key: SecretStr | None = None
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def _blank_is_unset(cls, value: Any) -> Any:
+        # `.env.example` ships with empty values; an empty key must not count as set.
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+
+def load_api_keys(env_file: str | Path | None = ".env") -> ApiKeys:
+    """Read the keys from the environment and `env_file` (`None`: environment only).
+
+    A missing `env_file` is not an error.
+    """
+    return ApiKeys(_env_file=env_file)

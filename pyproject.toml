@@ -10,8 +10,15 @@ dependencies = [
     "langgraph-checkpoint-sqlite>=3,<4",
     "langchain-core>=1,<2",
     "pydantic>=2.9,<3",
+    "pydantic-settings==2.16.3",
     "pyyaml>=6",
     "docker>=7.2,<8",
+    "langchain==1.5.2",
+    "langchain-groq==1.2.1",
+    "langchain-mistralai==1.2.0",
+    "langchain-openai==1.8.5",
+    "langchain-google-genai==4.5.3",
+    "langchain-deepseek>=1.2,<2",
 ]
 
 [dependency-groups]
@@ -22,6 +29,7 @@ dev = [
     "mypy>=1.13",
     "types-PyYAML",
     "types-docker",
+    "pre-commit==4.7.0",
 ]
 
 [build-system]
@@ -41,6 +49,7 @@ select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
 
 [tool.mypy]
 strict = true
+plugins = ["pydantic.mypy"]  # understands pydantic-settings constructor options such as _env_file
 python_version = "3.12"
 packages = ["devteam"]
 mypy_path = "src"

@@ -130,11 +130,10 @@ class ToolResult:
 
 def run_tool(args: list[str], cwd: Path, timeout: float, env: dict[str, str]) -> ToolResult:
     """Run a child process; keep only the first MAX_OUTPUT bytes of its output."""
-    posix = os.name == "posix"
     proc = subprocess.Popen(
         args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        start_new_session=posix,
+        start_new_session=sys.platform != "win32",  # own process group, killed as a whole
     )
     chunks: list[bytes] = []
     kept = 0
@@ -154,17 +153,18 @@ def run_tool(args: list[str], cwd: Path, timeout: float, env: dict[str, str]) ->
         returncode: int | None = proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         returncode = None
-        _kill(proc, posix)
+        _kill(proc)
     thread.join(timeout=5)
     return ToolResult(returncode, b"".join(chunks).decode("utf-8", errors="replace"))
 
 
-def _kill(proc: subprocess.Popen[bytes], posix: bool) -> None:
+def _kill(proc: subprocess.Popen[bytes]) -> None:
     try:
-        if posix:
-            os.killpg(proc.pid, signal.SIGKILL)  # the whole group, children included
-        else:
+        # A sys.platform check (not os.name) lets mypy skip the POSIX-only branch on Windows.
+        if sys.platform == "win32":
             proc.kill()
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)  # the whole group, children included
     except (ProcessLookupError, PermissionError):
         pass
     with contextlib.suppress(subprocess.TimeoutExpired):
