@@ -17,6 +17,7 @@ pydantic==2.14.4
 pydantic-settings==2.16.3
 pyyaml==6.0.4
 docker==7.2.0
+tenacity==9.1.4                  # 429 / transient error retries (design §9.6)
 
 # --- LLM providers (design §9, §14) ------------------------------------------
 langchain==1.5.2

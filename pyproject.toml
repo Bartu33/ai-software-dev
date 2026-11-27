@@ -10,14 +10,15 @@ dependencies = [
     "langgraph-checkpoint-sqlite>=3,<4",
     "langchain-core>=1,<2",
     "pydantic>=2.9,<3",
-    "pydantic-settings==2.16.3",
+    "pydantic-settings>=2.16,<3",
     "pyyaml>=6",
     "docker>=7.2,<8",
-    "langchain==1.5.2",
-    "langchain-groq==1.2.1",
-    "langchain-mistralai==1.2.0",
-    "langchain-openai==1.8.5",
-    "langchain-google-genai==4.5.3",
+    "tenacity>=9.1,<10",
+    "langchain>=1.5,<2",
+    "langchain-groq>=1.2,<2",
+    "langchain-mistralai>=1.2,<2",
+    "langchain-openai>=1.8,<2",
+    "langchain-google-genai>=4.5,<5",
     "langchain-deepseek>=1.2,<2",
 ]
 
@@ -29,7 +30,7 @@ dev = [
     "mypy>=1.13",
     "types-PyYAML",
     "types-docker",
-    "pre-commit==4.7.0",
+    "pre-commit>=4.7",
 ]
 
 [build-system]

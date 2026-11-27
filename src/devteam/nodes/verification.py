@@ -12,6 +12,10 @@ from devteam.state import DevState, RoundSummary, Snapshot
 
 def make_verify_node(deps: Deps) -> Node:
     def verify(state: DevState) -> NodeUpdate:
+        # verify is also the join after the parallel writers: if one of them aborted the
+        # run, nothing is verified and the router goes straight to finalize.
+        if state.get("aborts"):
+            return {}
         spec = Spec.model_validate(state["spec"])
         code = state.get("code", "")
         tests = state.get("tests", "")

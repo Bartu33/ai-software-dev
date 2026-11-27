@@ -7,7 +7,7 @@ from typing import Any
 from langgraph.types import interrupt
 
 from devteam.events import event
-from devteam.nodes import Node, NodeUpdate
+from devteam.nodes import ABORT_ERRORS, Node, NodeUpdate, aborted, agent_scope
 from devteam.ports import Deps
 from devteam.schemas import Spec
 from devteam.state import DevState
@@ -17,12 +17,16 @@ def make_analyst_node(deps: Deps) -> Node:
     def analyst(state: DevState) -> NodeUpdate:
         feedback = state.get("spec_feedback")
         previous = Spec.model_validate(state["spec"]) if feedback and state.get("spec") else None
-        result = deps.analyst.analyze(
-            state["request"],
-            feedback=feedback,
-            previous=previous,
-            forced_signature=state.get("forced_signature"),
-        )
+        try:
+            with agent_scope(state):
+                result = deps.analyst.analyze(
+                    state["request"],
+                    feedback=feedback,
+                    previous=previous,
+                    forced_signature=state.get("forced_signature"),
+                )
+        except ABORT_ERRORS as exc:
+            return aborted("analyst", exc)
         spec = result.output
         return {
             "spec": spec.model_dump(),

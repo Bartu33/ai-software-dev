@@ -1,4 +1,4 @@
-# Design doc §13. The models and rate_limits sections are added in Phase 3.
+# Design doc §13.
 
 workflow:
   max_attempts: 3
@@ -7,7 +7,51 @@ workflow:
   require_spec_approval: true
   stagnation_detection: true
   recursion_limit: 30
-  token_budget_per_run: 60000      # enforced from Phase 3 on
+  token_budget_per_run: 60000      # exceeding it marks the run "aborted" (§9.6)
+
+# Each role: ordered list = primary + fallbacks (§9.4, §9.7). Starting assignment until the
+# Phase 3 tournament picks the winners. Model ids checked against each provider's /models list.
+# A model whose provider has no API key in .env is skipped with a warning.
+# "family": Developer and QA never use the same family in one run (§9.4).
+# structured_method values are initial guesses; the Phase 3 probe verifies them.
+models:
+  analyst:
+    - { provider: groq,         model: "openai/gpt-oss-20b",    family: gpt-oss,  temperature: 0.2, max_tokens: 2500, structured_method: json_schema }
+    - { provider: google_genai, model: "gemini-3.5-flash-lite", family: gemini,   temperature: 0.2, max_tokens: 2500, structured_method: json_schema }
+    - { provider: nvidia,       model: "nvidia/nemotron-3.5-lightning-30b-a3b", family: nemotron, temperature: 0.2, max_tokens: 2500, structured_method: json_schema }
+    # Mistral (paid since the free API tier was removed; no key, decision pending):
+    # - { provider: mistralai, model: "mistral-medium-latest", family: mistral, temperature: 0.2, max_tokens: 2500, structured_method: function_calling }
+  developer:
+    - { provider: deepseek,     model: "deepseek-flash",        family: deepseek, temperature: 0.2, fix_temperature: 0.4, max_tokens: 4000, structured_method: function_calling }
+    - { provider: groq,         model: "openai/gpt-oss-120b",   family: gpt-oss,  temperature: 0.2, fix_temperature: 0.4, max_tokens: 4000, structured_method: json_schema }
+    - { provider: nvidia,       model: "nvidia/nemotron-3.5-lightning-30b-a3b", family: nemotron, temperature: 0.2, fix_temperature: 0.4, max_tokens: 4000, structured_method: json_schema }
+    # - { provider: mistralai, model: "codestral-latest", family: mistral, temperature: 0.2, fix_temperature: 0.4, max_tokens: 4000, structured_method: function_calling }
+    # - { provider: anthropic, model: "claude-sonnet-5-5", family: claude, max_tokens: 4000, structured_method: json_schema }
+  qa:
+    - { provider: groq,         model: "qwen/qwen3.8-27b",      family: qwen,     temperature: 0.3, max_tokens: 4000, structured_method: json_schema }
+    - { provider: nvidia,       model: "nvidia/nemotron-3.5-lightning-30b-a3b", family: nemotron, temperature: 0.3, max_tokens: 4000, structured_method: json_schema }
+    - { provider: google_genai, model: "gemini-3.5-flash-lite", family: gemini,   temperature: 0.3, max_tokens: 4000, structured_method: json_schema }
+    # - { provider: mistralai, model: "mistral-medium-latest", family: mistral, temperature: 0.3, max_tokens: 4000, structured_method: function_calling }
+    # - { provider: anthropic, model: "claude-haiku-5-5", family: claude, max_tokens: 4000, structured_method: json_schema }
+
+# Per provider:model ("provider:*" is the default for that provider). rpm/tpm feed the
+# client-side buckets, rpd/tpd the daily quota (§9.6). Groq rpd/tpm read from its
+# x-ratelimit-* response headers on 28 Nov 2026; update from the consoles when they change.
+rate_limits:
+  "groq:openai/gpt-oss-120b":           { rpm: 30, tpm: 8000, rpd: 1000, tpd: 200000 }
+  "groq:openai/gpt-oss-20b":            { rpm: 30, tpm: 8000, rpd: 1000, tpd: 200000 }
+  "groq:qwen/qwen3.8-27b":              { rpm: 30, tpm: 8000, rpd: 1000 }
+  "nvidia:*":                           { rpm: 40 }
+  "google_genai:gemini-3.5-flash-lite": { rpm: 15, rpd: 500 }
+  # DeepSeek publishes no fixed limits (dynamic throttling); its 429s are handled by the retries.
+  # "mistralai:*":                      { rpm: 60, tpm: 500000 }
+
+llm:
+  request_timeout_s: 120
+  max_tries: 3                     # per model for 429/transient errors, then the next model
+  max_retry_wait_s: 60             # a longer retry-after skips to the next model instead
+  daily_limit_margin: 0.9          # past 90% of rpd/tpd a model moves to the end of its chain for the day
+  quota_db: "runs/quota.sqlite"
 
 sandbox:
   backend: docker                  # docker | subprocess (development only, NO isolation)

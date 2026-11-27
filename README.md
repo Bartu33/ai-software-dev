@@ -9,10 +9,11 @@ Design document: [`docs/ai-software-dev.md`](docs/ai-software-dev.md)
 
 | Phase | Status |
 |---|---|
-| 0. Setup | Partial: tooling done (`requirements.txt`, `.env` keys, provider ping, pre-commit, Docker); waiting for a successful ping to every provider |
+| **0. Setup** | **Done** (`requirements.txt`, `.env` keys, provider ping, pre-commit, Docker) |
 | **1. Sandbox (Docker)** | **Done** |
 | **2. Graph skeleton (fake LLM)** | **Done** |
-| 3-7 | Not started |
+| 3. Real agents | In progress: 3a LLM layer (factory, rate limits, daily quota, run budget) and 3b agents, prompts and run aborts done; 3c probe and tournament not started |
+| 4-7 | Not started |
 
 ## Setup
 
@@ -45,17 +46,19 @@ python -m devteam.execution.sandbox build    # build the image (a few minutes th
 python -m devteam.execution.sandbox check    # check Docker and the image
 ```
 
-API keys: copy `.env.example` to `.env` and fill in the keys you have (Mistral, Groq,
-NVIDIA NIM and Gemini are free, see design §9.2). `.env` is in `.gitignore`; never commit it.
-A key left empty means that provider is not used.
+API keys: copy `.env.example` to `.env` and fill in the keys you have. Groq, NVIDIA NIM and
+Gemini are free (design §9.2); DeepSeek and Mistral are paid and optional (Mistral no longer
+has a free API tier). `.env` is in `.gitignore`; never commit it. A key left empty means that
+provider is not used.
 
 ```bash
 copy .env.example .env               # Windows
 cp .env.example .env                 # Linux / macOS
 python -m devteam.llm.ping           # one short request to every provider whose key is set
+python -m devteam.llm.check          # one short request per role, through its fallback chain
 ```
 
-`ping` covers Groq, Mistral, NVIDIA NIM, Gemini and DeepSeek (paid, optional). It prints one
+`ping` covers Groq, Mistral (paid, optional), NVIDIA NIM, Gemini and DeepSeek (paid, optional). It prints one
 row per provider (`OK`, `FAIL`, or `SKIPPED` when the key is not set) and exits with a non-zero
 code if a configured provider fails.
 
@@ -75,7 +78,13 @@ python -m ruff check src tests     # lint
 python -m mypy                     # type check (--strict)
 python -m pre_commit run --all-files   # the same lint + type checks as the git hook
 python -m devteam.testing.demo     # show the flow in the terminal with fake agents
+python -m devteam.agents.smoke "a function that returns the n-th Fibonacci number"
 ```
+
+`devteam.agents.smoke` is a temporary developer command: it runs one request end to end with
+the real agents and the Docker sandbox, without spec approval (like `--yes`), and prints the
+status, the reason, the attempts, the models each role used and the total tokens. It uses
+real API quota. The Phase 4 CLI (`devteam run`) replaces it.
 
 ## Code layout
 
@@ -90,4 +99,10 @@ python -m devteam.testing.demo     # show the flow in the terminal with fake age
 | `execution/` | Sandbox (Docker + subprocess fallback), the in-container runner and its Dockerfile, report parsing, example test generator, failing test sources |
 | `settings.py` | `config.yaml` settings and the API keys from `.env` |
 | `llm/ping.py` | One test request per configured provider (Phase 0 check) |
+| `llm/factory.py` | Builds the chat models from `config.yaml` and walks each role's fallback chain (retries, family rule) |
+| `llm/rate_limit.py`, `llm/quota.py`, `llm/usage.py` | Per-model request/token buckets, daily quota in `runs/quota.sqlite`, per-run token budget |
+| `llm/check.py` | One short request per role through its chain, prints the real token usage |
+| `llm/runs.py` | Finds the run's context (token budget, Developer/QA families) by run id; rebuilds it from the state after a restart |
+| `agents/` | Analyst, Developer and QA on top of the model factory: prompt, structured output, checks, one repair call (`base.py`); `wiring.py` builds the real `Deps`; `smoke.py` is the developer smoke run |
+| `prompts/` | The agents' prompts (English, `string.Template` variables), loaded as package data |
 | `testing/` | Scripted fake agents and sandbox, demo |

@@ -1,0 +1,181 @@
+"""Shared flow of the LLM agents (design §4, §9.8).
+
+load prompt -> build messages -> role chain (`ModelFactory.structured`) -> validate the
+parsed value -> at most ONE repair call -> `AgentResult`.
+
+A repair is triggered by a parsing error, a Pydantic validation error, a code field that
+does not parse, or an agent-specific check. The repair message carries the problems and
+the model's previous answer. If the repaired answer is still invalid, `AgentOutputError`
+is raised and the node aborts the run; there is no repair loop. Every call, the repair
+included, is counted in the run's usage.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import logging
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from functools import cache
+from importlib.resources import files
+from string import Template
+from typing import Any, ClassVar
+
+from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
+from pydantic import BaseModel, ValidationError
+
+from devteam.llm.factory import AllModelsFailed, ModelFactory
+from devteam.llm.runs import RunRegistry
+from devteam.llm.usage import BudgetExceeded
+from devteam.ports import AgentResult
+from devteam.schemas import Spec
+from devteam.settings import Role
+from devteam.state import Usage
+
+log = logging.getLogger(__name__)
+
+USER_MARKER = "<!-- user -->"  # splits a prompt file into system and user templates ($name)
+MAX_ERROR_CHARS = 3000
+MAX_ANSWER_CHARS = 12000
+
+
+class AgentOutputError(RuntimeError):
+    """The agent's answer was still invalid after the repair call (§9.8)."""
+
+    def __init__(self, role: Role, problems: str, usage: list[Usage]) -> None:
+        super().__init__(f"{role}: invalid output after one repair call: {problems}")
+        self.role = role
+        self.problems = problems
+        self.usage = usage
+
+
+# --- prompts --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Prompt:
+    system: Template
+    user: Template
+
+    def messages(self, **values: str) -> list[BaseMessage]:
+        return [
+            SystemMessage(self.system.substitute(values)),
+            HumanMessage(self.user.substitute(values)),
+        ]
+
+
+@cache
+def load_prompt(name: str) -> Prompt:
+    """`prompts/<name>.md`, read as package data (independent of the working directory)."""
+    text = files("devteam").joinpath("prompts", f"{name}.md").read_text(encoding="utf-8")
+    system, sep, user = text.partition(USER_MARKER)
+    if not sep:
+        raise ValueError(f"prompt {name!r} has no {USER_MARKER!r} line")
+    return Prompt(Template(system.strip()), Template(user.strip()))
+
+
+def spec_json(spec: Spec) -> str:
+    return json.dumps(spec.model_dump(), ensure_ascii=False, indent=2)
+
+
+def truncate(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit] + f"\n... [truncated, {len(text)} chars]"
+
+
+# --- code checks shared by Developer and QA -------------------------------------------
+
+
+def parse_code(code: str, field: str = "code") -> tuple[ast.Module | None, list[str]]:
+    try:
+        return ast.parse(code), []
+    except SyntaxError as exc:
+        return None, [f"`{field}` is not valid Python: {exc.msg} (line {exc.lineno})"]
+
+
+# --- the agent ------------------------------------------------------------------------
+
+
+def answer_text(value: Any) -> str:
+    """The model's previous answer as text, for the repair message."""
+    if not isinstance(value, dict):
+        return str(value)
+    parsed = value.get("parsed")
+    if isinstance(parsed, BaseModel):
+        return parsed.model_dump_json(indent=2)
+    if parsed is not None:
+        return json.dumps(parsed, ensure_ascii=False, indent=2, default=str)
+    raw = value.get("raw")
+    tool_calls = getattr(raw, "tool_calls", None)
+    if tool_calls:
+        return json.dumps(tool_calls[0].get("args"), ensure_ascii=False, indent=2, default=str)
+    content = getattr(raw, "content", "")
+    return content if isinstance(content, str) else json.dumps(content, default=str)
+
+
+def repair_message(previous: str, problems: str) -> HumanMessage:
+    return HumanMessage(
+        "Your previous answer was rejected.\n\n"
+        f"Problems:\n{truncate(problems, MAX_ERROR_CHARS)}\n\n"
+        f"Your previous answer:\n{truncate(previous, MAX_ANSWER_CHARS)}\n\n"
+        "Return the complete corrected answer in the required structure. Fix every "
+        "problem listed above and keep everything else that was correct."
+    )
+
+
+class LLMAgent:
+    role: ClassVar[Role]
+
+    def __init__(self, factory: ModelFactory, runs: RunRegistry) -> None:
+        self.factory = factory
+        self.runs = runs
+
+    def _ask[T: BaseModel](
+        self,
+        schema: type[T],
+        messages: Sequence[BaseMessage],
+        check: Callable[[T], list[str]],
+        *,
+        fix_mode: bool = False,
+    ) -> AgentResult[T]:
+        chain = self.factory.structured(self.role, schema, self.runs.current(), fix_mode=fix_mode)
+        usage: list[Usage] = []
+        try:
+            first = chain.invoke(list(messages))
+            usage.append(first.usage)
+            output, problems = self._validate(schema, first.value, check)
+            if output is not None:
+                return AgentResult(output, usage)
+
+            log.info("%s: answer rejected, sending one repair call: %s", self.role, problems)
+            repair = [*messages, repair_message(answer_text(first.value), problems)]
+            second = chain.invoke(repair)
+            usage.append(second.usage)
+            output, problems = self._validate(schema, second.value, check)
+            if output is not None:
+                return AgentResult(output, usage)
+        except (BudgetExceeded, AllModelsFailed) as exc:
+            exc.usage[:0] = usage  # keep the calls that succeeded before the failure
+            raise
+        raise AgentOutputError(self.role, problems, usage)
+
+    @staticmethod
+    def _validate[T: BaseModel](
+        schema: type[T], value: Any, check: Callable[[T], list[str]]
+    ) -> tuple[T | None, str]:
+        if not isinstance(value, dict):
+            return None, "the model returned no structured output"
+        error = value.get("parsing_error")
+        if error is not None:
+            return None, f"the answer does not match the schema: {error}"
+        parsed = value.get("parsed")
+        if parsed is None:
+            return None, "the answer contains no structured output"
+        try:
+            output = parsed if isinstance(parsed, schema) else schema.model_validate(parsed)
+        except ValidationError as exc:
+            return None, f"the answer does not match the schema: {exc}"
+        problems = check(output)
+        if problems:
+            return None, "\n".join(f"- {p}" for p in problems)
+        return output, ""

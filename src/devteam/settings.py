@@ -1,7 +1,7 @@
 """Loading `config.yaml` (design §13) and the API keys from `.env` (design §11).
 
-Phase 1 adds the `sandbox` and `policy` sections, Phase 2 uses `workflow`.
-Model and rate limit settings are added in Phase 3.
+Phase 1 adds the `sandbox` and `policy` sections, Phase 2 uses `workflow`,
+Phase 3 adds `models`, `rate_limits` and `llm`.
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field, SecretStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -56,10 +56,71 @@ class PolicySettings(BaseModel):
     mypy_strict: bool = True
 
 
+Provider = Literal["groq", "mistralai", "nvidia", "google_genai", "deepseek", "anthropic"]
+Role = Literal["analyst", "developer", "qa"]
+StructuredMethod = Literal["json_schema", "function_calling", "json_mode"]
+
+
+class ModelSpec(BaseModel):
+    """One entry of a role's fallback chain (design §9.7, §13)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    provider: Provider
+    model: str = Field(min_length=1)
+    family: str = Field(min_length=1)  # Developer and QA must not share one in a run (§9.4)
+    temperature: float | None = Field(default=None, ge=0, le=2)
+    fix_temperature: float | None = Field(default=None, ge=0, le=2)
+    supports_temperature: bool = True
+    max_tokens: int = Field(default=4000, gt=0)
+    structured_method: StructuredMethod = "json_schema"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _anthropic_has_no_temperature(cls, data: Any) -> Any:
+        # Claude rejects sampling parameters with a 400 (§9.3), whatever the config says.
+        if isinstance(data, dict) and data.get("provider") == "anthropic":
+            return {**data, "supports_temperature": False}
+        return data
+
+    @property
+    def key(self) -> str:
+        return f"{self.provider}:{self.model}"
+
+
+class RateLimit(BaseModel):
+    """Per-model limits; a missing value means "no limit we know of"."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    rpm: int | None = Field(default=None, gt=0)  # requests per minute
+    tpm: int | None = Field(default=None, gt=0)  # tokens per minute (input + output)
+    rpd: int | None = Field(default=None, gt=0)  # requests per day
+    tpd: int | None = Field(default=None, gt=0)  # tokens per day
+
+
+class LLMSettings(BaseModel):
+    request_timeout_s: float = Field(default=120, gt=0)
+    max_tries: int = Field(default=3, ge=1)  # per model, for 429 and transient errors (§9.6)
+    max_retry_wait_s: float = Field(default=60, gt=0)  # a longer retry-after moves on instead
+    daily_limit_margin: float = Field(default=0.9, gt=0, le=1)
+    quota_db: str = "runs/quota.sqlite"
+
+
 class Settings(BaseModel):
     workflow: WorkflowSettings = Field(default_factory=WorkflowSettings)
     sandbox: SandboxSettings = Field(default_factory=SandboxSettings)
     policy: PolicySettings = Field(default_factory=PolicySettings)
+    models: dict[Role, list[ModelSpec]] = Field(default_factory=dict)
+    rate_limits: dict[str, RateLimit] = Field(default_factory=dict)
+    llm: LLMSettings = Field(default_factory=LLMSettings)
+
+    def rate_limit(self, key: str) -> RateLimit:
+        """Limits for `provider:model`: the exact entry, else `provider:*`, else none."""
+        if key in self.rate_limits:
+            return self.rate_limits[key]
+        provider = key.split(":", 1)[0]
+        return self.rate_limits.get(f"{provider}:*", RateLimit())
 
 
 def load_settings(path: str | Path = "config.yaml") -> Settings:
@@ -87,6 +148,16 @@ class ApiKeys(BaseSettings):
     deepseek_api_key: SecretStr | None = None
     anthropic_api_key: SecretStr | None = None
     langsmith_api_key: SecretStr | None = None
+
+    def for_provider(self, provider: Provider) -> SecretStr | None:
+        return {
+            "groq": self.groq_api_key,
+            "mistralai": self.mistral_api_key,
+            "nvidia": self.nvidia_api_key,
+            "google_genai": self.google_api_key,
+            "deepseek": self.deepseek_api_key,
+            "anthropic": self.anthropic_api_key,
+        }[provider]
 
     @field_validator("*", mode="before")
     @classmethod
