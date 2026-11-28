@@ -32,7 +32,7 @@ class Node(Protocol):
 @contextmanager
 def agent_scope(state: DevState) -> Iterator[RunScope]:
     """Agent calls inside the block share the run's budget and families (`llm/runs.py`)."""
-    with run_scope(state["run_id"], state.get("usage", [])) as scope:
+    with run_scope(state["run_id"], state.get("usage", []), state.get("attempt", 0)) as scope:
         yield scope
 
 

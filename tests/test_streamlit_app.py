@@ -1,4 +1,4 @@
-"""Smoke test of the Streamlit page (Phase 5a) with fake agents, via streamlit's AppTest."""
+"""Smoke test of the Streamlit pages (Phase 5a, 5b) with fake agents, via streamlit's AppTest."""
 
 from __future__ import annotations
 
@@ -14,7 +14,8 @@ from devteam.ports import Deps
 from devteam.session import Session
 from devteam.settings import Settings, load_settings
 from devteam.state import Event
-from devteam.ui import flow, graph_view, layout
+from devteam.store import RunStore
+from devteam.ui import flow, graph_view, layout, prompts
 from tests.test_ui import fake_deps
 
 APP = Path(__file__).resolve().parents[1] / "app" / "main.py"
@@ -150,3 +151,84 @@ def test_interrupted_run_shows_paused_and_continues(app: AppTest) -> None:
     assert any("stopped before it finished" in i.value for i in app.info)
     click(app, "Continue")
     assert ":green-badge[passed]" in texts(app)
+
+
+# --- Phase 5b: Diff and Prompts tabs, History page ------------------------------------
+
+
+def runs_dir() -> Path:
+    return Path(load_settings(os.environ["DEVTEAM_CONFIG"]).output.runs_dir)
+
+
+def test_diff_tab_shows_the_fix_round(app: AppTest) -> None:
+    start(app, approval=False)
+    rounds = next(s for s in app.selectbox if s.label == "Round")
+    assert rounds.options == ["Round 0 · first draft",
+                              "Round 1 · Developer fix (after: 1 test failed)"]
+    assert rounds.value == 1  # the latest round is shown first
+    diff_blocks = [c for c in app.code if c.language == "diff"]
+    assert len(diff_blocks) == 1 and diff_blocks[0].value.startswith("--- a/solution.py")
+    assert "**solution.py · Developer fix ·" in texts(app)
+
+    rounds.set_value(0)
+    app.run()
+    assert len([c for c in app.code if c.language == "diff"]) == 3  # three new files
+
+
+def test_prompts_tab_without_and_with_a_call_log(app: AppTest) -> None:
+    start(app, approval=False)
+    run_id = app.session_state["run_id"]
+    assert prompts.NO_LOG in texts(app)
+
+    RunStore(runs_dir()).write_llm_call(run_id, {
+        "node": "analyst", "call": "first", "model": "groq:openai/gpt-oss-20b",
+        "structured_method": "json_schema", "schema": "Spec", "outcome": "accepted",
+        "input_tokens": 10, "output_tokens": 5, "duration_s": 1.0, "fallbacks": [],
+        "messages": [{"role": "system", "content": "You are the analyst."},
+                     {"role": "user", "content": "top words"}],
+        "response": {"content": '{"title": "Top words"}', "tool_calls": []},
+        "parsed": {"title": "Top words"}})
+    app.run()
+    assert not app.exception
+    assert prompts.NO_LOG not in texts(app)
+    titles = steps(app)
+    assert "#1 · Analyst · gpt-oss-20b · 15 tokens · 1.0 s · ✓" in titles
+    shown = [c.value for c in app.code]
+    assert "You are the analyst." in shown and '{"title": "Top words"}' in shown
+
+
+def test_history_page_lists_filters_and_opens_a_run(app: AppTest) -> None:
+    start(app, approval=False)
+    run_id = app.session_state["run_id"]
+    click(app, "New run")
+    assert "run_id" not in app.session_state
+
+    app.switch_page("history.py")
+    app.run()
+    assert not app.exception
+    assert app.title[0].value == "Run history"
+    table = app.dataframe[0].value
+    assert list(table["Run"]) == [run_id] and list(table["Status"]) == ["passed"]
+    assert list(table["Rounds"]) == [1] and table["Tokens"][0] == 0  # fake agents
+
+    status = next(s for s in app.selectbox if s.label == "Status")
+    assert status.options == ["all", "passed"]
+    status.set_value("passed")
+    app.run()
+    assert len(app.dataframe[0].value) == 1
+
+    opener = next(s for s in app.selectbox if s.label == "Open a run")
+    assert opener.value == run_id
+    next(b for b in app.button if b.label == "Open").click()
+    app.run()
+    assert not app.exception
+    assert app.session_state["run_id"] == run_id
+    assert app.query_params["run"] == run_id
+    assert ":green-badge[passed]" in texts(app)  # back on the Run page with that run
+
+
+def test_history_page_without_runs(app: AppTest) -> None:
+    app.switch_page("history.py")
+    app.run()
+    assert not app.exception
+    assert any("No runs yet" in i.value for i in app.info)

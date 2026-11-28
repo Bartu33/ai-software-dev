@@ -277,7 +277,7 @@ def test_steps_follow_time_not_merge_order() -> None:
 
 
 def test_tabs_are_defined_once() -> None:
-    assert layout.TABS == ("Spec", "Code", "Tests", "Verification", "Result")
+    assert layout.TABS == ("Spec", "Code", "Tests", "Verification", "Diff", "Prompts", "Result")
 
 
 def test_spec_sections_skip_empty_parts() -> None:

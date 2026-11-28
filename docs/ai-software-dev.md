@@ -4,8 +4,8 @@
 | | |
 |---|---|
 | **Project / repository name** | `ai-software-dev` |
-| **Version** | 1.10 (28 November 2026): Phase 5a Streamlit main page and its layout (changes in §2.1) |
-| **Previous versions** | 1.9: review fixes after merging Phase 0 and 3, Phase 6a tournament tasks, Phase 4 CLI. 1.8: Phase 3c structured output probe, benchmark task format, tournament code. 1.7: Phase 3b real agents, prompts, run aborts; family rule per run refined. 1.6: Phase 3a LLM layer (model factory, rate limits, daily quota, run budget); current model ids. 1.5: Phase 0 tooling (API keys from `.env`, provider ping, pre-commit). 1.4: Phase 1 (Docker sandbox) implemented. 1.3: English code base, `requirements.txt`. 1.2: review fixes, sandbox holes closed, UI decision. 1.1 (22 November 2026): provider-agnostic LLM layer |
+| **Version** | 1.11 (28 November 2026): Phase 5b Diff and Prompts tabs, LLM call log, History page (changes in §2.1) |
+| **Previous versions** | 1.10: Phase 5a Streamlit main page and its layout. 1.9: review fixes after merging Phase 0 and 3, Phase 6a tournament tasks, Phase 4 CLI. 1.8: Phase 3c structured output probe, benchmark task format, tournament code. 1.7: Phase 3b real agents, prompts, run aborts; family rule per run refined. 1.6: Phase 3a LLM layer (model factory, rate limits, daily quota, run budget); current model ids. 1.5: Phase 0 tooling (API keys from `.env`, provider ping, pre-commit). 1.4: Phase 1 (Docker sandbox) implemented. 1.3: English code base, `requirements.txt`. 1.2: review fixes, sandbox holes closed, UI decision. 1.1 (22 November 2026): provider-agnostic LLM layer |
 | **Target delivery** | Working prototype + demo, by ~22 December 2026 at the latest |
 | **Platform** | Windows + Docker Desktop (WSL2 backend) |
 | **Language** | Python 3.12 |
@@ -59,6 +59,16 @@ The user types a one-sentence software request. The system runs it through a **f
 | 11 | — | Benchmark with hidden tests and ablation experiments | Quality is measured, not claimed |
 
 ### 2.1 Change log
+
+**v1.10 → v1.11 (Phase 5b: Diff and Prompts tabs, LLM call log, History page)**
+
+| # | Change | Section |
+|---|---|---|
+| 1 | LLM call log: every agent call (the first answer and the repair call separately) is written to `runs/<run_id>/llm/<seq>-<node>.json` by `llm/calllog.py`, hooked into `agents/base.LLMAgent._ask` (the agents get an optional `CallLog`; `build_deps` passes one). A record holds the node, role, fix rounds before the call, the model that answered, its provider and `structured_method`, the models tried before it (fallbacks), the messages sent, the raw answer (text, tool calls, finish reason), the parsed output, the problems that triggered a repair or the error when no model answered, tokens, the model's latency and the wall time with retries. `RunStore.write_llm_call` numbers the files (lock + exclusive create, so the parallel branches never share a number). Request headers and response metadata are not stored; every API key value and anything shaped like a provider key is replaced with `***` before a record is written. A failed write never stops the run. `RunScope` carries the fix round for the record. `devteam show <run_id> --llm` lists the calls | §10.1, §11 |
+| 2 | The Streamlit app has a page menu (`st.navigation`): `app/main.py` is the entry point (page config, style, menu), the Run page moved to `app/run.py`, the History page is `app/history.py` | §10.2, §12 |
+| 3 | Diff tab: one entry per round, picked from a list that starts at the latest round; the title says who changed what and after which verification result (`Round 1 · QA fix (after: lint failed)`), each changed file as a unified diff (`difflib`, `st.code(..., language="diff")`). The state keeps only the latest code and tests, so the rounds come from the checkpoint history (`Session.snapshots`, `get_state_history`); older runs get the tab too. Developer and QA edit different files, so the author follows from the file (`ui/diffs.py`) | §10.2, §18 |
+| 4 | Prompts tab: one collapsible panel per logged call with the details, the full messages and the raw answer (`ui/prompts.py`); runs from before the log show a short note | §10.2 |
+| 5 | History page: the runs of `RunStore.list_runs` (the same data as `devteam history`) as a table with a status filter; "Open" switches to the Run page with `?run=<run_id>` (`ui/history.py`). `run.json` now also stores `duration_s` (streaming time of the run, without the wait at a paused approval); older runs show the span between the first and last write of `run.json` | §10.2, §11 |
 
 **v1.9 → v1.10 (Phase 5a, Streamlit main page)**
 
@@ -816,7 +826,9 @@ Live view: one line per event with ✓ (done), ✗ (failed or a verification rou
 - The flow naturally splits into two parts: up to the `interrupt` (Analyst) and from `resume` to the end (production + verification). The only moment the user clicks is the `interrupt`, and by then the stream has already ended. When "Approve" is clicked the script reruns, `Command(resume=...)` is sent with the `thread_id`, and the second stream starts.
 - Refreshing the page does not lose state, because everything is in the SQLite checkpointer (§7). On reload the last state is drawn with `graph.get_state(cfg)`.
 
-**Implementation (Phase 5a):** `app/main.py` drives the run through `devteam.session.Session` (the same as the CLI) with `ask_spec` returning `None`, so the run pauses at the interrupt; the run id is kept in `st.session_state` and in the URL (`?run=<run_id>`, so a reload of the browser tab finds it). Approve / Revise call `Session.resume` with that one answer; if a revision leads to a new spec, the run pauses again for the next click. After every stream the script reruns and draws the run from the checkpoint (`Session.state`, `Session.pending_spec`). Any click while a run streams makes Streamlit stop the script, and with it the stream; the checkpoint keeps the finished steps and the page shows a Continue button (`Session.resume`). The page logic is in `devteam/ui/` without Streamlit. Layout: summary strip, then the live graph (node colors by state; the running node is derived from the last finished node and the state with the graph's routers, since nodes only report when they finish; loop edges carry `fix ×N` counters), then the step feed on the left and the workspace tabs (Spec with the approval, Code, Tests, Verification, Result) on the right. Phase 5b adds the attempt diff panel and the prompt/response panels as two more tabs, and the history page.
+**Implementation (Phase 5a):** `app/main.py` drives the run through `devteam.session.Session` (the same as the CLI) with `ask_spec` returning `None`, so the run pauses at the interrupt; the run id is kept in `st.session_state` and in the URL (`?run=<run_id>`, so a reload of the browser tab finds it). Approve / Revise call `Session.resume` with that one answer; if a revision leads to a new spec, the run pauses again for the next click. After every stream the script reruns and draws the run from the checkpoint (`Session.state`, `Session.pending_spec`). Any click while a run streams makes Streamlit stop the script, and with it the stream; the checkpoint keeps the finished steps and the page shows a Continue button (`Session.resume`). The page logic is in `devteam/ui/` without Streamlit. Layout: summary strip, then the live graph (node colors by state; the running node is derived from the last finished node and the state with the graph's routers, since nodes only report when they finish; loop edges carry `fix ×N` counters), then the step feed on the left and the workspace tabs (Spec with the approval, Code, Tests, Verification, Result) on the right. 
+
+**Implementation (Phase 5b):** the app has a page menu (`st.navigation`): `app/main.py` is the entry point, `app/run.py` the Run page, `app/history.py` the History page. Two more workspace tabs: **Diff** shows each round's changes to `solution.py` and the tests against their previous version, with a round selector and titles such as `Round 1 · Developer fix (after: 2 tests failed)`; the rounds are read from the checkpoint history (`Session.snapshots`), since the state keeps only the latest files. **Prompts** shows every LLM call of the run from the call log in `runs/<run_id>/llm/` (§11): model, method, tokens, time, fallbacks, the full messages and the raw answer. The **History** page lists `runs/` like `devteam history`, filters by status and opens a run on the Run page (`?run=<run_id>`). The logic of all three is in `devteam/ui/` (`diffs.py`, `prompts.py`, `history.py`).
 
 ### 10.3 Why Streamlit? (alternatives considered)
 
@@ -840,11 +852,11 @@ Live view: one line per event with ✓ (done), ✗ (failed or a verification rou
 | Run record | `runs/<run_id>/run.json` (request, mode, status, label, attempts, tokens, models, timestamps) | `devteam history` / `show` |
 | Event stream | `runs/<run_id>/events.jsonl` | Replaying the UI, report |
 | Outputs | `runs/<run_id>/output/` (`solution.py`, `test_solution.py`, `test_examples.py`, `SPEC.md`, `report.json`) + `runs/<run_id>/<run_id>.zip` | Download |
-| LLM calls | `runs/<run_id>/llm/*.json` (prompt, response, tokens, time) | Prompt improvement |
+| LLM calls | `runs/<run_id>/llm/<seq>-<node>.json` (messages, raw answer, parsed output or error, model, method, fallbacks, tokens, time; `llm/calllog.py`) | Prompts tab, `devteam show --llm`, prompt improvement |
 | Quota counter | `runs/quota.sqlite` | Daily limit tracking (§9.6) |
 | LangSmith | optional, if `LANGSMITH_API_KEY` is set | Visual tracing |
 
-Secrets (`MISTRAL_API_KEY`, `GROQ_API_KEY`, `NVIDIA_API_KEY`, `GOOGLE_API_KEY`, `DEEPSEEK_API_KEY`, `ANTHROPIC_API_KEY` etc.) live only in the `.env` file, which is in `.gitignore` and never written to logs. Request headers are not recorded when LLM calls are logged.
+Secrets (`MISTRAL_API_KEY`, `GROQ_API_KEY`, `NVIDIA_API_KEY`, `GOOGLE_API_KEY`, `DEEPSEEK_API_KEY`, `ANTHROPIC_API_KEY` etc.) live only in the `.env` file, which is in `.gitignore` and never written to logs. Request headers are not recorded when LLM calls are logged, and every API key value (or anything shaped like a provider key) in a record is replaced with `***` before it is written.
 
 ---
 
@@ -878,6 +890,7 @@ ai-software-dev/
 │   │   ├── rate_limit.py          # per-model request + token buckets
 │   │   ├── quota.py               # daily quota tracking (SQLite)
 │   │   ├── usage.py               # token counter, budget check
+│   │   ├── calllog.py             # every agent call → runs/<run_id>/llm/, keys masked (§11)
 │   │   └── runs.py                # run id → RunContext (budget + families), rebuilt from state
 │   ├── agents/
 │   │   ├── base.py                # shared: load prompt → call → validate → repair
@@ -912,17 +925,22 @@ ai-software-dev/
 │   │   ├── fakes.py
 │   │   └── demo.py
 │   ├── session.py                 # drives a run for any interface: events, spec approval, pause/resume
-│   ├── store.py                   # runs/<run_id>/: run.json, events.jsonl, output/ + zip
+│   ├── store.py                   # runs/<run_id>/: run.json, events.jsonl, llm/, output/ + zip
 │   ├── ui/                        # page logic without Streamlit (Phase 5)
 │   │   ├── flow.py                # start, pause at spec approval, answer, continue
 │   │   ├── graph_view.py          # node states, loop counters, DOT text of the live graph
 │   │   ├── layout.py              # summary strip, step feed, workspace tabs
-│   │   └── panels.py              # events + state → agent details, verification, result
+│   │   ├── panels.py              # events + state → agent details, verification, result
+│   │   ├── diffs.py               # Diff tab: rounds from the checkpoint history
+│   │   ├── prompts.py             # Prompts tab: LLM call log → panels
+│   │   └── history.py             # History page: run.json files → table rows
 │   ├── policy.py                  # import rule for generated code (shared with the runner)
 │   ├── cli.py                     # `python -m devteam ...` (typer + rich)
 │   └── __main__.py
 ├── app/
-│   └── main.py                    # Streamlit page (§10.2): only draws, logic in devteam/ui
+│   ├── main.py                    # Streamlit entry point (§10.2): page menu
+│   ├── run.py                     # Run page: only draws, logic in devteam/ui
+│   └── history.py                 # History page
 ├── benchmark/
 │   ├── tasks/                     # format in §15.1 (Phase 6a writes the tasks)
 │   │   ├── 001_top_words/
@@ -1150,7 +1168,7 @@ With AI assistance each phase will probably take less time than estimated. **Exi
 | **3. Real agents** | Weeks 2–3 (≤ 10 Dec) | **B** | Model factory, rate limiter and quota tracking; **model probe + tournament code** (§9.5); prompts; structured output + repair | Probe run and `structured_method` fixed per model; 5 simple tasks run end to end; token usage is logged; tournament code tested on a fixture task. *The real tournament run and the model choice per role moved to Phase 6a (decision of 28 Nov 2026), because they need the 6 benchmark tasks; until then the §9.4 assignment stays* |
 | **4. CLI + persistence** ✅ | Week 3 | **A** | `typer` commands, SQLite checkpoint, spec approval via `interrupt`, output folder and zip | Ready for daily use: `devteam run "..."` does the whole job |
 | **6b. Benchmark run** | Weeks 3–4 (starts 15 Dec at the latest) | **A** | `run_bench.py`, 5 configurations × 3 repetitions | Results table and chart with error bars ready |
-| **5. Streamlit** | Weeks 3–4 | **B** | All panels in §10.2 (synchronous streaming model). *5a (main page: request, approval, timeline, verification, result) done 28 Nov 2026; 5b: attempt diff panel, prompt/response panels, history page* | The demo scenario (§18) can be played through the UI without interruption |
+| **5. Streamlit** | Weeks 3–4 | **B** | All panels in §10.2 (synchronous streaming model). *5a (main page: request, approval, timeline, verification, result) and 5b (Diff and Prompts tabs, LLM call log, History page) done 28 Nov 2026* | The demo scenario (§18) can be played through the UI without interruption |
 | **7. Polish** | Week 4 (≤ 22 Dec) | Both | README (setup and architecture), prompt improvements (based on benchmark failures), demo rehearsal, report | Someone following the README on a clean machine gets the system running in 15 minutes |
 
 **Division of work:** A = sandbox, benchmark, CLI (the deterministic, test-heavy side). B = graph, agents, LLM layer, UI. The contract between the two sides is `schemas.py`; it is frozen together at the end of Phase 0.

@@ -15,7 +15,7 @@ Design document: [`docs/ai-software-dev.md`](docs/ai-software-dev.md)
 | 3. Real agents | 3a LLM layer, 3b agents, prompts and run aborts, 3c probe, 5 tasks end to end and tournament code done. The real tournament run and the model choice moved to 6a (it needs the benchmark tasks) |
 | 6a. Benchmark tasks | In progress: the 6 tournament tasks (2 easy, 2 medium, 2 hard, 3 mutants each) are in `benchmark/tasks` and pass `bench.tasks check`; human review of the hidden tests, the tournament run and the other 14 tasks are next |
 | **4. CLI + persistence** | **Done** (`python -m devteam run / resume / history / show / sandbox / models / bench`) |
-| 5. Streamlit | In progress: 5a main page done (`streamlit run app/main.py`: summary strip, live graph, step feed, workspace tabs for spec approval, code, tests, verification and result with zip). 5b (attempt diff panel, prompt/response panels, history page) is next |
+| 5. Streamlit | Done: `streamlit run app/main.py`. 5a: summary strip, live graph, step feed, workspace tabs for spec approval, code, tests, verification and result with zip. 5b: Diff tab (changes per round), Prompts tab (full prompt and answer of every LLM call, logged under `runs/<run_id>/llm/`), History page |
 | 6b, 7 | Not started |
 
 ## Setup
@@ -81,6 +81,7 @@ python -m devteam run "..." --out ./output --max-attempts 5 --show-code
 python -m devteam resume <run_id>                    # continue a paused or interrupted run
 python -m devteam history                            # past runs
 python -m devteam show <run_id> --code --events      # details of one run
+python -m devteam show <run_id> --llm                # the run's LLM calls (model, method, tokens, time)
 python -m devteam sandbox build | check
 python -m devteam models ping | check | probe
 python -m devteam bench tasks check
@@ -90,7 +91,9 @@ python -m devteam bench tournament --role developer --models deepseek:deepseek-f
 `run` shows every step as it happens. With spec approval (the default) it stops after the
 Analyst, shows the specification (signature, parameters, edge cases, examples, assumptions)
 and asks: approve, revise (type what should change), or quit and resume later. Every run is
-stored under `runs/<run_id>/`: `run.json` (what `history` lists), `events.jsonl`, and
+stored under `runs/<run_id>/`: `run.json` (what `history` lists), `events.jsonl`, `llm/`
+(one JSON file per LLM call: messages sent, raw answer, parsed output or error, model,
+fallbacks, tokens, time; API keys are masked and request headers are never stored), and
 `output/` with `solution.py`, `test_solution.py`, `test_examples.py`, `SPEC.md` and
 `report.json`, plus the same files as `<run_id>.zip`. A run id prefix is enough for `show`
 and `resume`. `devteam ...` works as well once installed, but Windows Smart App Control may
@@ -121,15 +124,27 @@ run on screen. The page itself has three parts:
 - **Two columns**: on the left the steps, one line per event (icon, agent, short message,
   time), each a collapsible block with the agent's input and output; on the right the
   workspace tabs: Spec, Code, Tests, Verification (stage by stage, test table, error
-  output) and Result (zip download, tokens, time, models).
+  output), Diff, Prompts and Result (zip download, tokens, time, models).
+- **Diff**: one entry per round (round 0 is the first draft), picked from a list that
+  starts at the latest round. Its title says who changed what and why, e.g.
+  `Round 1 · QA fix (after: lint failed)`, and every changed file is shown as a unified
+  diff against its previous version. Rounds are read from the checkpoint history, so older
+  runs have them too.
+- **Prompts**: one collapsible panel per LLM call (first answer and repair call
+  separately): model, structured output method, tokens, time, the models tried before it,
+  then the full system and user messages and the raw answer. Runs from before the call
+  log show "No LLM log for this run".
 
 With approval on, the run stops after the Analyst: the strip and the graph turn yellow, and
 the Spec tab shows Approve, or a text box and Revise. The run id is kept in the URL
 (`?run=<run_id>`), so reloading the page draws the same run from the checkpoint; a run that
 stopped half way (for example, a click while it was streaming stops the stream) shows a
 Continue button. Runs are the same as on the command line: they are stored under `runs/`
-and `python -m devteam history` / `resume` see them. `DEVTEAM_CONFIG` selects another
-`config.yaml`; the dark theme is in `.streamlit/config.toml`.
+and `python -m devteam history` / `resume` see them. The **History** page (sidebar menu) lists
+the same runs as `devteam history` in a table (id, time, status, rounds, tokens, time,
+request, models) with a status filter; "Open" shows the chosen run on the Run page
+(`?run=<run_id>`). `DEVTEAM_CONFIG` selects another `config.yaml`; the dark theme is in
+`.streamlit/config.toml`.
 
 ## Development
 
@@ -138,7 +153,7 @@ python -m pytest -q                # tests (Docker tests are skipped if Docker/t
 python -m pytest -q -m docker      # only the sandbox security tests
 python -m ruff check src tests app # lint
 python -m mypy                     # type check (--strict)
-python -m mypy app                 # type check of the Streamlit page
+python -m mypy app                 # type check of the Streamlit pages
 python -m pre_commit run --all-files   # the same lint + type checks as the git hook
 python -m devteam.testing.demo     # show the flow in the terminal with fake agents
 python -m devteam.agents.smoke "a function that returns the n-th Fibonacci number"
@@ -178,9 +193,9 @@ date. Rebuild it with `python -m devteam.execution.sandbox build`.
 | `graph.py` | Wires the nodes and edges, sets up the checkpointer |
 | `cli.py`, `__main__.py` | The `devteam` command line (`typer` + `rich`) |
 | `session.py` | Runs a request through the graph for any interface: live events, spec approval callback, pause and resume |
-| `store.py` | A run's files under `runs/`: `run.json`, `events.jsonl`, output folder and zip |
-| `ui/` | Logic of the Streamlit page without Streamlit: run flow (start, pause at approval, resume), graph view (node states, loop counters, DOT text from the compiled graph), layout (summary strip, step feed, workspace tabs) and panel contents from events and state |
-| `app/main.py` (outside the package) | The Streamlit page; it only draws what `session.py` and `ui/` give it |
+| `store.py` | A run's files under `runs/`: `run.json`, `events.jsonl`, `llm/` call log, output folder and zip |
+| `ui/` | Logic of the Streamlit page without Streamlit: run flow (start, pause at approval, resume), graph view (node states, loop counters, DOT text from the compiled graph), layout (summary strip, step feed, workspace tabs), panel contents from events and state, round diffs, LLM call panels and history rows |
+| `app/` (outside the package) | The Streamlit app: `main.py` (entry point and page menu), `run.py` (Run page), `history.py` (History page); they only draw what `session.py` and `ui/` give them |
 | `policy.py` | Import rule for generated code, shared by the agents' checks (the runner keeps a copy) |
 | `nodes/` | Graph nodes that connect the agents and the sandbox to the state |
 | `execution/` | Sandbox (Docker + subprocess fallback), the in-container runner and its Dockerfile, report parsing, example test generator, failing test sources |
@@ -190,6 +205,7 @@ date. Rebuild it with `python -m devteam.execution.sandbox build`.
 | `llm/rate_limit.py`, `llm/quota.py`, `llm/usage.py` | Per-model request/token buckets, daily quota in `runs/quota.sqlite`, per-run token budget |
 | `llm/check.py` | One short request per role through its chain, prints the real token usage |
 | `llm/probe.py` | Structured output probe: the working method per model and schema |
+| `llm/calllog.py` | Writes every agent call to `runs/<run_id>/llm/` with API keys masked |
 | `llm/runs.py` | Finds the run's context (token budget, Developer/QA families) by run id; rebuilds it from the state after a restart |
 | `agents/` | Analyst, Developer and QA on top of the model factory: prompt, structured output, checks, one repair call (`base.py`); `wiring.py` builds the real `Deps`; `smoke.py` is the developer smoke run |
 | `prompts/` | The agents' prompts (English, `string.Template` variables), loaded as package data |

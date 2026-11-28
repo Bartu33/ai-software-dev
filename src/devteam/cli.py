@@ -5,7 +5,7 @@
     python -m devteam run "..." --out ./output --max-attempts 5
     python -m devteam resume <run_id>                # continue a paused/interrupted run
     python -m devteam history                        # past runs
-    python -m devteam show <run_id> [--code] [--events]
+    python -m devteam show <run_id> [--code] [--events] [--llm]
     python -m devteam sandbox build | check
     python -m devteam models ping | check | probe [options]
     python -m devteam bench tasks check | tournament [options]
@@ -303,6 +303,7 @@ def show(
     run_id: Annotated[str, typer.Argument(help="Run id (a unique prefix is enough).")],
     code: Annotated[bool, typer.Option("--code", help="Print the code and the tests.")] = False,
     events: Annotated[bool, typer.Option("--events", help="Print the event stream.")] = False,
+    llm: Annotated[bool, typer.Option("--llm", help="List the logged LLM calls.")] = False,
     config: ConfigOpt = "config.yaml",
 ) -> None:
     """Details of one run."""
@@ -328,12 +329,42 @@ def show(
         console.print()
         for event in store.load_events(full_id):
             render_event(event)  # type: ignore[arg-type]
+    if llm:
+        console.print()
+        render_llm_calls(store, full_id)
     if code and out.is_dir():
         for name in ("solution.py", "test_solution.py"):
             path = out / name
             if path.is_file():
                 console.print(Panel(escape(path.read_text(encoding="utf-8")), title=name,
                                     expand=False))
+
+
+def render_llm_calls(store: RunStore, run_id: str) -> None:
+    calls = store.load_llm_calls(run_id)
+    if not calls:
+        console.print("No LLM call log for this run (runs from before the log have none).")
+        return
+    table = Table(title=f"LLM calls ({store.llm_dir(run_id)})")
+    for name in ("#", "Node", "Call", "Model", "Method", "Outcome", "Tokens", "Time",
+                 "Fallbacks"):
+        table.add_column(name, no_wrap=name in ("#", "Node", "Tokens", "Time"))
+    for c in calls:
+        outcome = str(c.get("outcome", ""))
+        style = {"accepted": "green", "rejected": "yellow", "error": "red"}.get(outcome, "")
+        tried = ", ".join(f"{f['model']} ({f['outcome']})" for f in c.get("fallbacks") or [])
+        table.add_row(
+            str(c.get("seq", "")),
+            str(c.get("node", "")),
+            str(c.get("call", "")),
+            escape(str(c.get("model") or "-")),
+            str(c.get("structured_method") or "-"),
+            f"[{style}]{outcome}[/]" if style else outcome,
+            str(int(c.get("input_tokens") or 0) + int(c.get("output_tokens") or 0)),
+            f"{float(c.get('duration_s') or 0):.1f}s",
+            escape(tried) or "-",
+        )
+    console.print(table)
 
 
 def _shorten(text: str, limit: int) -> str:

@@ -20,9 +20,9 @@ from devteam.state import Event, Usage
 from devteam.store import models_by_role, total_tokens
 from devteam.ui.panels import GROUPS, MESSAGE_LIMIT, agent_inputs, agent_summary, truncate
 
-# The workspace tabs, in order. A new tab (5b: "Diff", "Prompts") is one more name here
-# and one more draw function in the page.
-TABS: Final = ("Spec", "Code", "Tests", "Verification", "Result")
+# The workspace tabs, in order. A new tab is one more name here and one more draw
+# function in the page (`TAB_DRAWERS` in app/run.py).
+TABS: Final = ("Spec", "Code", "Tests", "Verification", "Diff", "Prompts", "Result")
 
 Badge = Literal["running", "waiting for approval", "passed", "failed", "contested", "paused"]
 BadgeColor = Literal["blue", "yellow", "green", "red", "orange", "gray"]

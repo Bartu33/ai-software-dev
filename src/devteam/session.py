@@ -98,6 +98,12 @@ class Session:
     def state(self, run_id: str) -> dict[str, Any]:
         return dict(self.graph.get_state(run_config(run_id, self.settings)).values)
 
+    def snapshots(self, run_id: str) -> list[dict[str, Any]]:
+        """The run's state after every step, oldest first (the attempt diffs need the code
+        and tests of each round; the state only keeps the latest)."""
+        history = self.graph.get_state_history(run_config(run_id, self.settings))
+        return [dict(s.values) for s in reversed(list(history)) if s.values]
+
     def pending_spec(self, run_id: str) -> dict[str, Any] | None:
         """The spec approval payload if the run is waiting for an answer, else None."""
         snapshot = self.graph.get_state(run_config(run_id, self.settings))
@@ -131,14 +137,16 @@ class Session:
                     break
                 answer = ask_spec(pending)
                 if answer is None:
-                    self.store.save_meta(run_id, status="waiting_for_approval")
-                    return RunResult(run_id, "paused", self.state(run_id),
-                                     duration_s=time.monotonic() - start)
+                    elapsed = time.monotonic() - start
+                    self.store.save_meta(run_id, status="waiting_for_approval",
+                                         duration_s=self._duration(run_id, elapsed))
+                    return RunResult(run_id, "paused", self.state(run_id), duration_s=elapsed)
                 graph_input = Command(resume=answer)
         except KeyboardInterrupt:
             self.store.save_meta(run_id, status="interrupted")
             raise
 
+        elapsed = time.monotonic() - start
         values = self.state(run_id)
         output = self.store.write_output(run_id, values)
         usage = values.get("usage", [])
@@ -151,8 +159,15 @@ class Session:
             attempts=values.get("attempt", 0),
             tokens=total_tokens(usage),
             models=models_by_role(usage),
+            duration_s=self._duration(run_id, elapsed),
         )
-        return RunResult(run_id, "finished", values, output, time.monotonic() - start)
+        return RunResult(run_id, "finished", values, output, elapsed)
+
+    def _duration(self, run_id: str, elapsed: float) -> float:
+        """Time of the run so far: earlier parts (before a pause) plus this one. The time a
+        paused run waits for its spec approval (the page) is not counted."""
+        meta = self.store.load_meta(run_id) or {}
+        return round(float(meta.get("duration_s") or 0.0) + elapsed, 1)
 
     def _existing_output(self, run_id: str) -> Path | None:
         out = self.store.output_dir(run_id)
