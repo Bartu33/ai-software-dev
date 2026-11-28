@@ -10,7 +10,7 @@ from __future__ import annotations
 from devteam.events import event
 from devteam.execution.example_tests import render_example_tests
 from devteam.execution.test_sources import extract_test_source
-from devteam.nodes import Node, NodeUpdate
+from devteam.nodes import ABORT_ERRORS, Node, NodeUpdate, aborted, agent_scope
 from devteam.ports import Deps, DeveloperFixContext, QAFixContext
 from devteam.routing import (
     TIMEOUT_HINT,
@@ -33,7 +33,11 @@ from devteam.state import DevState
 def make_developer_write_node(deps: Deps) -> Node:
     def developer_write(state: DevState) -> NodeUpdate:
         spec = Spec.model_validate(state["spec"])
-        result = deps.developer.write(spec)
+        try:
+            with agent_scope(state):
+                result = deps.developer.write(spec)
+        except ABORT_ERRORS as exc:
+            return aborted("developer_write", exc)
         return {
             "code": result.output.code,
             "code_notes": result.output.notes,
@@ -47,7 +51,11 @@ def make_developer_write_node(deps: Deps) -> Node:
 def make_qa_write_node(deps: Deps) -> Node:
     def qa_write(state: DevState) -> NodeUpdate:
         spec = Spec.model_validate(state["spec"])
-        result = deps.qa.write(spec)
+        try:
+            with agent_scope(state):
+                result = deps.qa.write(spec)
+        except ABORT_ERRORS as exc:
+            return aborted("qa_write", exc)
         art = result.output
         events = [event("qa_write", "end", "QA wrote the tests (without seeing the code)")]
         missing = [
@@ -107,7 +115,11 @@ def make_developer_fix_node(deps: Deps) -> Node:
             hint=TIMEOUT_HINT if report.stage_failed == "timeout" else None,
             examples_trusted=examples_trusted,
         )
-        result = deps.developer.fix(ctx)
+        try:
+            with agent_scope(state):
+                result = deps.developer.fix(ctx)
+        except ABORT_ERRORS as exc:
+            return aborted("developer_fix", exc)
         art = result.output
 
         triage = triage_disputes(
@@ -161,7 +173,11 @@ def make_qa_fix_node(deps: Deps) -> Node:
             report=filter_report_for_qa(report),
             disputes=disputes,
         )
-        result = deps.qa.fix(ctx)
+        try:
+            with agent_scope(state):
+                result = deps.qa.fix(ctx)
+        except ABORT_ERRORS as exc:
+            return aborted("qa_fix", exc)
         art = result.output
 
         outcome = apply_resolutions(

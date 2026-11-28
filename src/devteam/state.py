@@ -49,6 +49,14 @@ class RoundSummary(TypedDict):
     failed: int
 
 
+class Abort(TypedDict):
+    """Why an agent node stopped the run (budget, no model, invalid output)."""
+
+    node: str
+    reason: str  # "budget_exceeded" | "all_models_failed" | "invalid_agent_output"
+    message: str
+
+
 class FinalOutput(TypedDict):
     code: str
     tests: str
@@ -91,3 +99,4 @@ class DevState(TypedDict, total=False):
     # fields written by parallel nodes need a reducer
     events: Annotated[list[Event], operator.add]
     usage: Annotated[list[Usage], operator.add]
+    aborts: Annotated[list[Abort], operator.add]  # parallel branches may abort together

@@ -33,6 +33,10 @@ FAN_OUT = ["developer_write", "qa_write", "make_example_tests"]
 DevGraph = CompiledStateGraph[DevState, None, DevState, DevState]
 
 
+def route_after_analyst(state: DevState) -> str:
+    return "finalize" if state.get("aborts") else "spec_review"
+
+
 def route_after_review(state: DevState) -> str | list[str]:
     # The revision limit is enforced in the spec_review node; here we only read the result.
     if state.get("spec_feedback"):
@@ -41,13 +45,21 @@ def route_after_review(state: DevState) -> str | list[str]:
 
 
 def route_after_developer_fix(state: DevState) -> str:
+    if state.get("aborts"):
+        return "finalize"
     return "qa_fix" if state.get("disputes") else "verify"
+
+
+def route_after_qa_fix(state: DevState) -> str:
+    return "finalize" if state.get("aborts") else "verify"
 
 
 def build_graph(deps: Deps, checkpointer: BaseCheckpointSaver[str] | None = None) -> DevGraph:
     stagnation = deps.settings.workflow.stagnation_detection
 
     def route_after_verify(state: DevState) -> Route:
+        if state.get("aborts"):  # an agent aborted the run (budget, models, output)
+            return "finalize"
         return evaluate(state, stagnation_detection=stagnation).route
 
     builder = StateGraph(DevState)
@@ -62,15 +74,15 @@ def build_graph(deps: Deps, checkpointer: BaseCheckpointSaver[str] | None = None
     builder.add_node("finalize", make_finalize_node(deps))
 
     builder.add_edge(START, "analyst")
-    builder.add_edge("analyst", "spec_review")
+    builder.add_conditional_edges("analyst", route_after_analyst, ["spec_review", "finalize"])
     builder.add_conditional_edges("spec_review", route_after_review, ["analyst", *FAN_OUT])
     # join: verify does not start until all three have finished
     builder.add_edge(FAN_OUT, "verify")
     builder.add_conditional_edges("verify", route_after_verify,
                                   ["finalize", "developer_fix", "qa_fix"])
     builder.add_conditional_edges("developer_fix", route_after_developer_fix,
-                                  ["qa_fix", "verify"])
-    builder.add_edge("qa_fix", "verify")
+                                  ["qa_fix", "verify", "finalize"])
+    builder.add_conditional_edges("qa_fix", route_after_qa_fix, ["verify", "finalize"])
     builder.add_edge("finalize", END)
 
     return builder.compile(checkpointer=checkpointer or InMemorySaver())
@@ -113,6 +125,7 @@ def initial_state(
         status="running",
         events=[],
         usage=[],
+        aborts=[],
     )
 
 

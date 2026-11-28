@@ -4,14 +4,14 @@
 | | |
 |---|---|
 | **Project / repository name** | `ai-software-dev` |
-| **Version** | 1.4 (26 November 2026): Phase 1 (Docker sandbox) implemented (changes in §2.1) |
-| **Previous versions** | 1.3: English code base, `requirements.txt`. 1.2: review fixes, sandbox holes closed, UI decision. 1.1 (22 November 2026): provider-agnostic LLM layer |
+| **Version** | 1.8 (28 November 2026): Phase 3c structured output probe and its config result, benchmark task format, tournament code; the real tournament moved to Phase 6a (changes in §2.1) |
+| **Previous versions** | 1.7: Phase 3b real agents, prompts, run aborts; family rule per run refined. 1.6: Phase 3a LLM layer (model factory, rate limits, daily quota, run budget); current model ids. 1.5: Phase 0 tooling (API keys from `.env`, provider ping, pre-commit). 1.4: Phase 1 (Docker sandbox) implemented. 1.3: English code base, `requirements.txt`. 1.2: review fixes, sandbox holes closed, UI decision. 1.1 (22 November 2026): provider-agnostic LLM layer |
 | **Target delivery** | Working prototype + demo, by ~22 December 2026 at the latest |
 | **Platform** | Windows + Docker Desktop (WSL2 backend) |
 | **Language** | Python 3.12 |
 | **Orchestration** | LangGraph |
 | **Interfaces** | CLI (`typer` + `rich`) + Streamlit (demo); rationale in §10.3 |
-| **LLM** | Provider-agnostic. Free pool: Mistral + Groq + NVIDIA NIM (+ Gemini Flash-Lite as fallback). Paid options: DeepSeek V4 Flash (very cheap) / Claude Sonnet 5.5 (highest quality). The final choice is made by the model tournament in Phase 3 (§9) |
+| **LLM** | Provider-agnostic. Free pool: Groq + NVIDIA NIM (+ Gemini Flash-Lite as fallback). Paid options: DeepSeek V4 Flash (very cheap) / Mistral (its free API tier was removed) / Claude Sonnet 5.5 (highest quality). The final choice is made by the model tournament in Phase 3 (§9) |
 
 ---
 
@@ -59,6 +59,53 @@ The user types a one-sentence software request. The system runs it through a **f
 | 11 | — | Benchmark with hidden tests and ablation experiments | Quality is measured, not claimed |
 
 ### 2.1 Change log
+
+**v1.7 → v1.8 (Phase 3c, probe and tournament code)**
+
+| # | Change | Section |
+|---|---|---|
+| 1 | `python -m devteam.llm.probe`: every configured model alone × the three agent schemas, with the real prompts; methods `json_schema` → `function_calling` → `json_mode`, first that passes 2 of 2 tries (schema + agent checks) wins; 429/5xx/timeouts leave the cell `UNAVAILABLE` instead of blaming the method; table + `runs/probe/<date>.csv`; the config is edited by hand | §9.5, §12 |
+| 2 | Probe result in the config: DeepSeek `json_mode` (thinking mode rejects forced tool calls); Groq qwen out of QA (1000 output tokens/min); Nemotron out of the Analyst chain (no valid `Spec`), head of the QA chain with `max_tokens` 8000; `gpt-oss-120b` added as the last QA fallback (`json_mode`) | §9.4, §13 |
+| 3 | `json_mode` gets the JSON schema of the expected output appended to the system message in the model layer (`SchemaInstructions`); the agent prompts do not change | §9.5, §9.7 |
+| 4 | A Groq 429 "Request too large" (request above a per-minute limit) is not retried: the chain moves on at once | §9.6 |
+| 5 | Benchmark task format fixed as the Phase 6a contract: `task.yaml` (request, difficulty, category, function_name, signature), `hidden_test.py`, `reference.py`, `mutants/*.py`; loader and `python -m devteam.bench.tasks check` | §12, §15.1, §16 |
+| 6 | Runner tests-only mode (`TESTS_ONLY=1`): no lint/type stages, only `test_solution.py`; used for hidden tests and mutants so a score measures behavior. Sandbox image tag `devteam-sandbox:2` | §5.2, §8.1, §13 |
+| 7 | Tournament code: `python -m devteam.bench.tournament`; `ModelFactory.pinned` pins a role to one model without fallback; family conflicts with the fixed partner are skipped; resumable CSV; per-model mean ± std over repetitions; QA scored on mutants after a reference check | §9.5 |
+| 8 | The real tournament run and the model choice per role moved from Phase 3 to Phase 6a (they need the 6 benchmark tasks); Phase 3's exit criterion changed accordingly. §15.4 marked open: it still relies on Mistral | §9.5, §15.4, §16, §19 |
+| 9 | The smoke command also prints the run time | §12 |
+| 10 | After the five-task run: Developer `deepseek-flash` `max_tokens` 4000 → 8000 (it hit the length limit; DeepSeek has no tokens/min limit); Groq `gpt-oss-120b` added as the third Analyst model (`function_calling`, the only method that passed `Spec`) | §9.4, §13 |
+
+**v1.6 → v1.7 (Phase 3b, agents and prompts)**
+
+| # | Change | Section |
+|---|---|---|
+| 1 | Family rule per run: each role keeps a *set* of used families. A family is reserved before a call (parallel `developer_write` / `qa_write`), released if the call fails and kept if it succeeds; the partner check looks at used and reserved families. Before, a failed model's family blocked the partner, and a role that switched models freed the family it had used | §9.4 |
+| 2 | The agents find the run's `RunContext` through a run scope that every agent node opens with the state's `run_id`; `llm/runs.py` keeps one context per run id and rebuilds it from the state's `usage` list (budget and Developer/QA families) when a resumed run is not in memory | §9.6, §12 |
+| 3 | `BudgetExceeded`, `AllModelsFailed` and `AgentOutputError` (invalid output after the repair call) end the run as `aborted` instead of crashing the graph. Abort records go to a new `aborts` state field (with a reducer, since parallel branches can abort together); `verify` does nothing and routes to `finalize` when an abort is recorded, so no sandbox run follows an aborted branch. `finalize` returns the best verified attempt if there is one and emits an `error` event with a readable reason | §6, §7, §9.6, §9.8 |
+| 4 | Repair call details: triggered by a parsing error, a Pydantic validation error, a code field that does not parse, or an agent check (Analyst: forced signature; Developer: `print`/`input`, imports outside `allowed_imports` (plus `typing`, `__future__`), the contract function at top level; QA: `from solution import <name>`, every edge case in `coverage_map` mapped to existing tests, every dispute answered in fix mode). The repair message holds the problems and the model's previous answer | §4.1–§4.3, §9.8 |
+| 5 | Prompts are `prompts/*.md` with a system and a user part and `string.Template` variables, loaded as package data. The Developer's fix prompt always has the round summaries and the "do not repeat the same approach" rule, on every model | §4, §9.9, §12 |
+| 6 | `python -m devteam.agents.smoke "<request>"` runs one request end to end with the real agents (no spec approval) as a temporary developer check until the Phase 4 CLI | §12 |
+
+**v1.5 → v1.6 (Phase 3a, LLM layer)**
+
+| # | Change | Section |
+|---|---|---|
+| 1 | Model ids updated from the providers' `/models` lists (28 Nov 2026): NVIDIA removed `moonshotai/kimi-k2.6` (410), the working NIM model is `nvidia/nemotron-3.5-lightning-30b-a3b`; DeepSeek's id is `deepseek-flash` (not `deepseek-v4-flash`); Groq lists `qwen/qwen3.8-27b` instead of `qwen/qwen3.6-27b` | §9.2, §9.4, §9.7, §13 |
+| 2 | Mistral's free API tier was removed (402 `billing_no_api_budget_configured`); Mistral is now paid and optional, its config entries are commented out until the team decides | §9.2, §9.4, §13 |
+| 3 | New starting assignment: Analyst Groq `gpt-oss-20b` → Gemini Flash-Lite → Nemotron; Developer DeepSeek `deepseek-flash` → Groq `gpt-oss-120b` → Nemotron; QA Groq `qwen3.8-27b` → Nemotron → Gemini Flash-Lite | §9.4, §13 |
+| 4 | `ModelSpec` has a `family` field; the Developer/QA family rule is checked against it at call time | §9.4, §9.7, §13 |
+| 5 | The fallback chain is walked by our own loop instead of LangChain's `with_fallbacks`, because the order (daily quota) and the family rule depend on the run so far. Models whose provider has no API key are left out with a warning; a model whose package is missing counts as a failed model | §9.6, §9.7 |
+| 6 | A `retry-after` longer than `llm.max_retry_wait_s` (60 s) moves on to the next model at once instead of waiting; daily quota is counted per UTC day; the new `llm` config section holds the timeout, retry and quota settings | §9.6, §13 |
+| 7 | `python -m devteam.llm.check` sends one short request per role through its chain (same path as the agents) and prints the model that answered and its real token usage | §12 |
+
+**v1.4 → v1.5 (Phase 0, setup)**
+
+| # | Change | Section |
+|---|---|---|
+| 1 | `settings.py` reads the API keys from `.env` with `pydantic-settings` (`ApiKeys`, `SecretStr`); an empty or missing key means "not set". Real environment variables win over `.env` | §11, §12 |
+| 2 | `python -m devteam.llm.ping` sends one short request (`max_retries=0`) to every provider whose key is set (Groq `openai/gpt-oss-20b`, Mistral `codestral-latest`, NVIDIA NIM `nvidia/nemotron-3.5-lightning-30b-a3b`, Gemini `gemini-3.5-flash-lite`, DeepSeek `deepseek-flash`); providers without a key are skipped, a failing configured provider gives a non-zero exit code. This is the Phase 0 exit check, not the Phase 3 probe | §9.5, §12, §16 |
+| 3 | `.pre-commit-config.yaml` uses local `language: system` hooks for `ruff` and `mypy`, so the versions match `requirements.txt`; tests (Docker) are not part of pre-commit | §12, §14 |
+| 4 | The runner kills the tool's process group behind a `sys.platform` check, so `mypy --strict` passes on both Windows and Linux | §5.2 |
 
 **v1.3 → v1.4 (Phase 1, sandbox)**
 
@@ -278,6 +325,8 @@ If the user approved the spec (`examples_trusted = True`), these tests are treat
 | 4. Types | `mypy --strict --cache-dir=/tmp/mypy` | Yes | `solution.py` only |
 | 5. Tests | `pytest -q --tb=short -s -p no:cacheprovider --timeout=5 --junitxml=/tmp/junit.xml` | Yes | test files |
 
+**Tests-only mode** (`TESTS_ONLY=1`, `sandbox.verify(..., tests_only=True)`): stages 3 and 4 are skipped and only `test_solution.py` runs (`test_examples.py` may be empty). The benchmark uses it for hidden tests and mutants (§15.1), so a score measures behavior, not style or typing (a B0 baseline without type hints must not score 0 for that alone). Normal runs never use it.
+
 > The AST import scan is not a security measure; it is an **early feedback** tool. The real security boundary is Docker (§8). We do not put security weight on a filter that is easy to bypass.
 
 **Test results are read from JUnit XML, not from terminal output.** The JUnit XML is written under `/tmp` inside the container (a size-limited tmpfs), read by the runner and embedded in the report. Which test failed, in which file, with which kind of error (failure / error / collection error / timeout) is parsed reliably.
@@ -403,9 +452,10 @@ class DevState(TypedDict, total=False):
     # fields written by parallel nodes → reducer needed
     events: Annotated[list[Event], operator.add]
     usage: Annotated[list[Usage], operator.add]
+    aborts: Annotated[list[Abort], operator.add]   # {node, reason, message} of an aborted agent call
 ```
 
-> `developer_write` and `qa_write` run in parallel in the same super-step. The fields both write (`events`, `usage`) are merged with the `operator.add` reducer. Every other field is written by exactly one node (`code` by the Developer, `tests` by QA, `example_tests` by the example test generator).
+> `developer_write` and `qa_write` run in parallel in the same super-step. The fields both write (`events`, `usage`, and `aborts` when both abort) are merged with the `operator.add` reducer. Every other field is written by exactly one node (`code` by the Developer, `tests` by QA, `example_tests` by the example test generator).
 
 ---
 
@@ -446,19 +496,22 @@ builder.add_node("qa_fix", qa_fix_node)
 builder.add_node("finalize", finalize_node)
 
 builder.add_edge(START, "analyst")
-builder.add_edge("analyst", "spec_review")
+builder.add_conditional_edges("analyst",                  # aborted → finalize
+    lambda s: "finalize" if s.get("aborts") else "spec_review", ["spec_review", "finalize"])
 builder.add_conditional_edges("spec_review", route_after_review,
     ["analyst", "developer_write", "qa_write", "make_example_tests"])
 
-# join: verify does not start until all three have finished
+# join: verify does not start until all three have finished; if one of them recorded
+# an abort, verify does nothing and route_after_verify goes to finalize
 builder.add_edge(["developer_write", "qa_write", "make_example_tests"], "verify")
 
 builder.add_conditional_edges("verify", route_after_verify,
     ["finalize", "developer_fix", "qa_fix"])
 builder.add_conditional_edges("developer_fix",
-    lambda s: "qa_fix" if s.get("disputes") else "verify",
-    ["qa_fix", "verify"])
-builder.add_edge("qa_fix", "verify")
+    lambda s: "finalize" if s.get("aborts") else "qa_fix" if s.get("disputes") else "verify",
+    ["qa_fix", "verify", "finalize"])
+builder.add_conditional_edges("qa_fix",
+    lambda s: "finalize" if s.get("aborts") else "verify", ["verify", "finalize"])
 builder.add_edge("finalize", END)
 
 # Note: SqliteSaver.from_conn_string(...) is a context manager and cannot be passed
@@ -505,7 +558,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp
 WORKDIR /work
 ENTRYPOINT ["python", "/opt/runner.py"]
 ```
-The image is built once (`python -m devteam.execution.sandbox build`; `devteam sandbox build` once the CLI exists). No packages are installed at run time; the network is off anyway. `HOME=/tmp` keeps tools from trying to write to the home directory on the read-only file system. Tool versions are pinned to the same versions as the development environment.
+The image is built once (`python -m devteam.execution.sandbox build`; `devteam sandbox build` once the CLI exists). The image tag is `devteam-sandbox:2` since Phase 3c (the runner gained the tests-only mode of §5.2); an older `:1` image is not used, so a machine with only `:1` gets the "build it" message instead of silently running the old runner. No packages are installed at run time; the network is off anyway. `HOME=/tmp` keeps tools from trying to write to the home directory on the read-only file system. Tool versions are pinned to the same versions as the development environment.
 
 ### 8.2 Run parameters
 
@@ -536,7 +589,7 @@ from docker.types import LogConfig
 REPORT_PREFIX = "@@REPORT@@ "
 
 class DockerSandbox:
-    def __init__(self, image: str = "devteam-sandbox:1"):
+    def __init__(self, image: str = "devteam-sandbox:2"):
         self.client = docker.from_env()          # give a clear error if Docker Desktop is not running
         self.client.ping()
         self.image = image
@@ -602,9 +655,9 @@ This has a practical benefit: free limits apply **per provider and per model**. 
 
 | Provider | Card? | Limits (approx.) | Notable models | Data used for training? | Role in this project |
 |---|---|---|---|---|---|
-| **Mistral** (Free mode) | No (phone verification) | ~1 request/s per model, 500K tokens/min, ~1 billion tokens/month | Codestral (code), Mistral Medium/Large | **Yes**, can be turned off in the admin panel | **Main workload.** Most generous token budget; most of the benchmark runs here |
-| **Groq** | No | `gpt-oss-120b`: 30 req/min, 1K req/day, **8K tokens/min**, 200K tokens/day | `openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `qwen/qwen3.6-27b` | No | Fast, short calls (Analyst). Tight tokens/min limit |
-| **NVIDIA NIM** (build.nvidia.com) | No (phone verification) | ~40 req/min; credit-based on some accounts | Kimi K2.6, GLM 5.3 Flash, Qwen, Nemotron etc. (very large catalog) | Only development/testing use is allowed | Different model family (ideal QA candidate) |
+| ~~**Mistral** (Free mode)~~ | — | **Free API tier removed** (November 2026); requests return 402 until a paid budget is set up | Codestral (code), Mistral Medium/Large | — | Now paid and optional (decision pending); was planned as the main workload |
+| **Groq** | No | 30 req/min, 1K req/day, **8K tokens/min** per model (1K/day and 8K/min confirmed from the `x-ratelimit-*` headers); `gpt-oss` 200K tokens/day | `openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `qwen/qwen3.8-27b` | No | Fast, short calls (Analyst, QA). Tight tokens/min limit |
+| **NVIDIA NIM** (build.nvidia.com) | No (phone verification) | ~40 req/min; credit-based on some accounts | `nvidia/nemotron-3.5-lightning-30b-a3b` (reliable). The catalog shrank: `moonshotai/kimi-k2.6` was removed (410); `kimi-k3.1-pro` and `glm-5.3-flash` are listed but did not answer within 2 minutes | Only development/testing use is allowed | Different model family (fallback for every role) |
 | **Gemini** (AI Studio) | No | 3.8 Flash: **5 req/min, 20 req/day**; Flash-Lite: 15 req/min, 500 req/day | `gemini-3.5-flash-lite`, `gemini-3.8-flash` | **Yes** (outside the EU/UK; includes Turkey) | Last-resort fallback only. Daily limit is too low for this project |
 | OpenRouter `:free` | No | 20 req/min, **50 req/day** (1,000/day after a $10 top-up) | Varies | Depends on the model | Not recommended (daily limit) |
 | Cerebras | **Yes** | $5 trial credit, expires in 30 days | `gpt-oss-120b`, `qwen-3.8-27b` | No | No permanent free tier. Left out |
@@ -613,14 +666,15 @@ This has a practical benefit: free limits apply **per provider and per model**. 
 - Groq **removed** `llama-3.3-70b-versatile` and `llama-3.1-8b-instant` **in August 2026**. Do not use model names from old tutorials.
 - Gemini's free tier shrank considerably in 2026: Pro models were removed entirely, and the newest Flash model's daily limit dropped to 20 requests. "1,500 requests/day" figures on the internet are outdated.
 - Groq's 8K tokens/min limit applies to **input + output** combined. One Developer `fix` call (~4–5K input + 4K `max_tokens`) can fill it on its own, so Groq is a fallback for the Developer, not the primary.
-- On the Mistral and Gemini free tiers **your prompts may be used for model training**. Fine for a course project. If you use the system day to day with your own (private) code, turn the opt-out off on Mistral or use a paid provider for that work.
+- Check model ids against each provider's `/models` list before changing the config; catalogs change without notice (Kimi K2.6 on NIM, Qwen 3.6 on Groq).
+- On the Gemini free tier (and on Mistral's former free tier) **your prompts may be used for model training**. Fine for a course project. If you use the system day to day with your own (private) code, turn the opt-out off on Mistral or use a paid provider for that work.
 
 ### 9.3 Paid options (only if the gap is really large)
 Assume a single run uses roughly **~14K input + ~6K output tokens** (analysis ~2K, code ~3K, tests ~3K, each fix round ~4–5K).
 
 | Provider / model | Price (per 1M tokens, input / output) | Est. per run | Benchmark (300 runs, §15) | Note |
 |---|---|---|---|---|
-| **DeepSeek V4 Flash** | ~$0.14 / $0.28 (some sources quote $0.30 / $1.20 at peak hours for V4.1 Flash) | < 1 cent | ~$1–3 | Best price/performance. OpenAI-compatible API. A $5 top-up covers the whole project |
+| **DeepSeek V4 Flash** (API id `deepseek-flash`) | ~$0.14 / $0.28 (some sources quote $0.30 / $1.20 at peak hours for V4.1 Flash) | < 1 cent | ~$1–3 | Best price/performance. OpenAI-compatible API. A $5 top-up covers the whole project |
 | DeepSeek V4 Pro | ~$1.74 / $3.48 (lower with promotions) | ~2–3 cents | ~$7–9 | For hard tasks |
 | **Claude Sonnet 5.5** | $2 / $10 | ~9 cents | ~$27 | Highest-quality candidate. Mainly for the Developer role |
 | Claude Haiku 5.5 | $0.10 / $0.50 (prompts under 100K tokens; $0.50 / $2.50 above) | < 1 cent | < $1 | Cheap Claude option for Analyst/QA |
@@ -638,63 +692,69 @@ Assume a single run uses roughly **~14K input + ~6K output tokens** (analysis ~2
 
 | Role | Primary | Fallback 1 | Fallback 2 | Rationale |
 |---|---|---|---|---|
-| Analyst | Groq `openai/gpt-oss-20b` | Mistral Medium | Gemini Flash-Lite | Short, structuring work; speed matters |
-| Developer | Mistral **Codestral** | NIM (Kimi K2.6) | Groq `openai/gpt-oss-120b` | Code-specialized model + most generous token budget; Groq last because of its tokens/min limit |
-| QA | NVIDIA NIM (Kimi K2.6 or Qwen) | Groq `qwen/qwen3.6-27b` | Mistral Medium | A different model family from the Developer |
+| Analyst | Groq `openai/gpt-oss-20b` (`json_schema`) | Gemini `gemini-3.5-flash-lite` (`json_schema`) | Groq `openai/gpt-oss-120b` (`function_calling`) | Short, structuring work; speed matters |
+| Developer | DeepSeek `deepseek-flash` (paid, small credit; `json_mode`, `max_tokens` 8000) | Groq `openai/gpt-oss-120b` (`json_schema`) | NIM Nemotron (`json_schema`) | Good code at almost no cost and no tokens/min limit; Groq is a fallback because of its 8K tokens/min |
+| QA | NIM `nvidia/nemotron-3.5-lightning-30b-a3b` (`json_schema`, `max_tokens` 8000) | Gemini Flash-Lite (`json_schema`) | Groq `openai/gpt-oss-120b` (`json_mode`) | A different model family from the Developer |
 
-> To keep the Developer and QA from landing on the same model family at the same time, the factory skips, while walking the fallback chain, the family the other role is using **in that run** (e.g. if the Developer fell back to Kimi, QA moves to Qwen).
+**Probe result (28 Nov 2026, §9.5; `runs/probe/2026-11-28*.csv`).** The method in brackets is the one the probe verified for that role. Changes against the first assignment:
+- *DeepSeek `deepseek-flash`* runs in thinking mode, which rejects a forced tool call (400 "Thinking mode does not support this tool_choice"); LangChain maps `json_schema` to a tool call for DeepSeek, so both `json_schema` and `function_calling` fail. `json_mode` works for `CodeArtifact` and `TestArtifact`, with the schema added to the system message by the model layer (§9.5).
+- *Groq `qwen/qwen3.8-27b`* is out of the QA chain: Groq limits it to **1000 output tokens per minute**, so any request with `max_tokens` above 1000 gets 429 "Request too large", and the QA answer needs ~4000. `openai/gpt-oss-120b` (`json_mode`; `json_schema` and `function_calling` failed on `coverage_map`) took its place as the last QA fallback.
+- *NIM Nemotron* reasons at length: `TestArtifact` fits only with `max_tokens` 8000, and no method returns a valid `Spec` even with 8000 (length limit or no structured part), so it left the Analyst chain. It moved to the head of the QA chain.
+- *Gemini Flash-Lite*: `json_schema` works for all three schemas except one `CodeArtifact` try that hit a 503 (high demand), where `json_mode` (an alias of `json_schema` in `langchain-google-genai`) then passed. It is not a Developer model.
+- *Groq `openai/gpt-oss-20b`* only passes `Spec` (Analyst); its code/test answers broke the schema or the tool-call validation.
+- *After the five end-to-end tasks:* `deepseek-flash` hit the length limit with `max_tokens` 4000 (its reasoning tokens count against it); DeepSeek has no tokens/min limit, so it now gets 8000. Groq `openai/gpt-oss-120b` became the third Analyst model, so the chain does not rest on Gemini's 500 requests/day; it passed `Spec` only with `function_calling`.
 
-### 9.5 Model tournament (first step of Phase 3)
-Commands `devteam models probe` and `devteam models tournament`:
+Mistral (Codestral, Medium) stays in the config as commented-out entries until the team decides whether to pay for it.
 
-1. **Probe (capability test):** For every candidate model, a single call checks (a) whether a connection can be made, (b) whether it can return the `Spec` schema as valid JSON with `with_structured_output` (first the `json_schema` method, then `function_calling`), (c) latency and token count. A model that cannot reliably do structured output with any method is eliminated. The working method is written to the config.
-2. **Tournament:** **6 tasks** from the benchmark (2 easy, 2 medium, 2 hard); each candidate model runs **3 times** per task **in the Developer role** (other roles fixed), i.e. 18 runs per model. Measured: success on hidden tests (mean ± std), number of fix rounds, time, tokens.
-3. The same is done for the QA role. For QA, the metric is the rate at which it catches **deliberately buggy reference solutions** (mutation testing). 3 mutants are prepared by hand per task (e.g. an off-by-one boundary, wrong ordering, a missing exception).
-4. Results go to `benchmark/results/tournament.csv`. The winners go into `config.yaml`. This table is the answer to "why did we choose this model?" in the report.
+> To keep the Developer and QA from landing on the same model family at the same time, every `ModelSpec` has a `family`, and the factory skips, while walking the fallback chain, every family the other role has used **in that run** or has reserved for a call in flight (e.g. if the Developer fell back to Nemotron, QA does not use Nemotron in that run). A family is reserved before the call and only kept if the call succeeds, so a model that failed does not block the other role. The rule is only between Developer and QA.
+
+### 9.5 Model tournament (probe in Phase 3, tournament run in Phase 6a)
+Commands `python -m devteam.llm.probe` and `python -m devteam.bench.tournament` (`devteam models probe | tournament` once the Phase 4 CLI exists):
+
+1. **Probe (capability test):** Every model in `config.yaml` (once, without the fallback chain; rate limits and daily quota apply) is asked for the three agent schemas, `Spec`, `CodeArtifact` and `TestArtifact` (its `coverage_map` is a dict, which strict JSON schema modes may reject), with the agents' **real prompts** on a fixed small task (Fibonacci). Methods are tried in the order `json_schema` → `function_calling` → `json_mode`; the first one that works ends the search for that schema. *Works* means: no parsing error, Pydantic validation passes **and** the agent's own checks pass (the same `validate_answer` the agents use), on **both** of 2 tries. A 429/5xx/timeout that outlasts the retries says nothing about the method: that cell is reported as `UNAVAILABLE` and probed again later. Output: a model × schema table (method, latency, tokens, errors) and `runs/probe/<date>.csv` (one row per try). The config is not written by the tool (its comments would be lost); the working method is copied into `structured_method` by hand, per role entry. For `json_mode` the provider only guarantees *some* JSON object, so the model layer adds the JSON schema of the expected output to the system message (`SchemaInstructions` in `factory.py`); the agent prompts stay as they are.
+2. **Tournament:** **6 tasks** from the benchmark (2 easy, 2 medium, 2 hard); each candidate model runs **3 times** per task **in the Developer role** (other roles fixed), i.e. 18 runs per model. Measured: success on hidden tests (mean ± std over the repetitions), number of fix rounds, time, tokens. *Fixed* means pinned: `ModelFactory.pinned` replaces a role's chain with one model and no fallback, so a failing model aborts the run instead of hiding behind a fallback. By default the other roles are pinned to the first model with a key in their chain (`--fixed ROLE=KEY` to choose). A candidate of the same family as the fixed partner (Developer ↔ QA, §9.4) is reported and skipped. Runs are in benchmark mode: the task's signature is forced, no spec approval.
+3. The same is done for the QA role. For QA, the metric is the rate at which it catches **deliberately buggy reference solutions** (mutation testing). 3 mutants are prepared by hand per task (e.g. an off-by-one boundary, wrong ordering, a missing exception). QA's final `test_solution.py` first runs against `reference.py`; if it fails there the tests are wrong, the run gets no mutant score (counted as 0 in the summary) and is listed under "ref fails". Otherwise each mutant runs in its own clean container; a mutant is caught when at least one test fails.
+4. Results go to `benchmark/results/tournament.csv`, one row per (role, model, task, repetition), written as soon as the run is scored. Calling the same command again skips the rows already in the file, so the tournament can be spread over several days of free quota; a run that ends in `all_models_failed` (quota gone, model down) is not written and stops the tournament. At the end a per-model summary is printed. The winners go into `config.yaml`. This table is the answer to "why did we choose this model?" in the report.
+
+> **Moved to Phase 6a (decision of 28 Nov 2026):** Phase 3c built and tested the tournament code on a small fixture task; the real tournament run and the model choice per role need the 6 benchmark tasks and happen in Phase 6a. Until then the starting assignment of §9.4 stays.
 
 > **Why 6 × 3?** With 5 tasks × 1 run, a single task is worth 20 points; a "10 point gap" is the noise of half a task. With 18 runs, one run is worth ~5.5 points and the repetitions make the spread measurable. With 4–5 candidates the total is ~90 runs, which fits into 1–2 days of free quota.
 
 ### 9.6 Rate limits and quota management
 - **Client-side limiter (written by us):** For every `provider:model`, two token buckets: requests per minute and tokens per minute (from the config). Before a request, the estimated tokens (`input + max_tokens`) are taken from the bucket and corrected with the real usage when the response arrives. If the quota would run out, the request waits. LangChain's `InMemoryRateLimiter` only limits requests per second, so it is not enough on its own; it can only serve as the RPS layer.
-- **429 handling:** Exponential backoff honoring the `retry-after` header (`tenacity`), at most 3 tries. Then move to the next model in the fallback chain (LangChain `with_fallbacks`). The SDKs' own automatic retries are disabled with `max_retries=0` so the two retry layers do not multiply.
-- **Daily quota tracking:** Each provider's daily usage is counted in `runs/quota.sqlite`. A model close to its daily limit is automatically moved to the end of the chain for that day.
-- **Run budget:** If `token_budget_per_run` is exceeded, the run becomes `aborted`.
+- **429 handling:** Exponential backoff honoring the `retry-after` header (`tenacity`), at most 3 tries; 5xx, timeouts and connection errors are retried the same way. Then move to the next model in the fallback chain. Other errors (400, 401, 404, a missing provider package) move on at once, and so does a `retry-after` longer than `llm.max_retry_wait_s` (e.g. a used-up daily quota) and a 429 "Request too large" (a single request above a per-minute limit, such as Groq's output tokens per minute; waiting never makes it fit). The SDKs' own automatic retries are disabled with `max_retries=0` so the two retry layers do not multiply.
+- **Daily quota tracking:** Each provider/model's daily requests and tokens are counted in `runs/quota.sqlite` (per UTC day). A model past `llm.daily_limit_margin` (90%) of its `rpd`/`tpd` is automatically moved to the end of the chain for that day.
+- **Run budget:** Every call's real tokens are added to the run's counter. If `token_budget_per_run` is exceeded, `BudgetExceeded` is raised and the run becomes `aborted`: the agent node catches it, records the abort, and the graph goes to `finalize` without another sandbox run. The context of a run (budget + families) is found by its `run_id` and rebuilt from the state's `usage` list after a restart (`llm/runs.py`).
 
 ### 9.7 Model factory
-LangChain has ready-made integrations for Mistral, Groq, Gemini, Anthropic and DeepSeek. NVIDIA NIM is OpenAI-compatible, so it connects via `init_chat_model(..., model_provider="openai", base_url=...)`.
+LangChain has ready-made integrations for Mistral, Groq, Gemini, Anthropic and DeepSeek. NVIDIA NIM is OpenAI-compatible, so it connects via `init_chat_model(..., model_provider="openai", base_url=...)`. Implemented in `src/devteam/llm/factory.py`:
 
 ```python
-from langchain.chat_models import init_chat_model
-
-def build(spec: ModelSpec, *, fix_mode: bool = False) -> BaseChatModel:
-    kwargs = {"max_tokens": spec.max_tokens, "max_retries": 0}   # we handle retries (§9.6)
-    if spec.supports_temperature:                    # always False for anthropic
-        kwargs["temperature"] = spec.fix_temperature if fix_mode and spec.fix_temperature else spec.temperature
-    if spec.provider == "nvidia":                     # OpenAI-compatible endpoint
+def build(spec: ModelSpec, api_key: SecretStr, *, fix_mode: bool = False, ...) -> ChatModel:
+    kwargs = {"api_key": ..., "max_tokens": spec.max_tokens, "max_retries": 0,  # we retry (§9.6)
+              "timeout": settings.llm.request_timeout_s}
+    temperature = temperature_for(spec, fix_mode=fix_mode)   # always None for anthropic
+    if temperature is not None:
+        kwargs["temperature"] = temperature
+    if spec.provider == "nvidia":                             # OpenAI-compatible endpoint
         return init_chat_model(spec.model, model_provider="openai",
-                               base_url="https://integrate.api.nvidia.com/v1",
-                               api_key=settings.nvidia_api_key, **kwargs)
+                               base_url="https://integrate.api.nvidia.com/v1", **kwargs)
     return init_chat_model(f"{spec.provider}:{spec.model}", **kwargs)
-    # e.g. "mistralai:codestral-latest", "groq:openai/gpt-oss-20b",
-    #      "deepseek:deepseek-v4-flash", "anthropic:claude-sonnet-5-5"
+    # e.g. "groq:openai/gpt-oss-20b", "deepseek:deepseek-flash",
+    #      "google_genai:gemini-3.5-flash-lite", "anthropic:claude-sonnet-5-5"
 
-def structured(role: str, schema: type[BaseModel], *, fix_mode: bool = False):
-    # Each model is first wrapped with ITS OWN structured-output method, then the
-    # fallback chain is built. Each provider uses the method that works for it
-    # (anthropic: json_schema).
-    chain = [
-        limited(s, build(s, fix_mode=fix_mode)
-                .with_structured_output(schema, method=s.structured_method, include_raw=True))
-        for s in settings.models[role]
-    ]
-    return chain[0].with_fallbacks(chain[1:]) if len(chain) > 1 else chain[0]
+factory = ModelFactory.from_settings(settings, keys)        # limiter + daily quota
+run = RunContext(settings.workflow.token_budget_per_run)    # one per run: budget + families
+chain = factory.structured("developer", CodeArtifact, run, fix_mode=True)
+result = chain.invoke(messages)   # ChainResult(value={"raw", "parsed", "parsing_error"}, spec, usage)
 ```
 
-> `limited(...)` is a small `RunnableLambda` wrapper that puts the §9.6 token bucket around the call. With `include_raw=True` parsing errors do not raise; they come back in the `parsing_error` field. So **network/quota errors** trigger a switch along the fallback chain, while **schema errors** trigger the single repair call of §9.8.
+`ModelChain.invoke` walks the role's chain at call time: models without an API key are already left out; the order comes from the daily quota (§9.6); a model of the partner role's family is skipped (§9.4); each model is wrapped with **its own** structured-output method (`structured_method`, anthropic: `json_schema`; for `json_mode` the JSON schema is appended to the system message, because that mode only asks for *some* JSON object); every try passes the token buckets and the `tenacity` retry; the real usage goes to the rate limiter, the daily quota and the run's counter. With `include_raw=True` parsing errors do not raise; they come back in the `parsing_error` field. So **network/quota errors** trigger a switch along the fallback chain, while **schema errors** trigger the single repair call of §9.8. If every model fails, `AllModelsFailed` lists each model's reason.
 
 ### 9.8 Structured output reliability
 - First `with_structured_output` is tried with the model's `structured_method` from the config.
-- On a Pydantic validation error, **one** repair request is made with the error message. If that fails too, the node emits an `error` event and the run becomes `aborted`. There is no endless repair loop.
+- On a Pydantic validation error, **one** repair request is made with the error message and the model's previous answer. If that fails too, `AgentOutputError` is raised, the node emits an `error` event and the run becomes `aborted`. There is no endless repair loop.
+- Agent checks in code trigger the same repair: the Analyst's forced signature, the Developer's banned names (`print`, `input`) and imports outside `allowed_imports` (`typing` and `__future__` are always allowed), QA's `from solution import <function_name>`, its `coverage_map` (every edge case, existing test names) and its answers to every dispute.
 - Extra check for code fields: if `ast.parse(code)` fails, that also triggers a repair (not counted as an attempt, but counted by the token counter).
 - Models that do not support structured output are already eliminated in the probe step (§9.5).
 
@@ -785,15 +845,21 @@ ai-software-dev/
 │   ├── routing.py                 # route_after_verify, dispute arbitration, stagnation, best score (pure functions)
 │   ├── events.py                  # event creation
 │   ├── llm/
-│   │   ├── factory.py             # build, structured, fallbacks
+│   │   ├── ping.py                # Phase 0: one test request per configured provider
+│   │   ├── check.py               # Phase 3a: one request per role through its chain, real tokens
+│   │   ├── probe.py               # Phase 3c: structured output method per model × schema (§9.5)
+│   │   ├── factory.py             # build, structured, fallback chain, retries, family rule, pins
 │   │   ├── rate_limit.py          # per-model request + token buckets
 │   │   ├── quota.py               # daily quota tracking (SQLite)
-│   │   └── usage.py               # token counter, budget check
+│   │   ├── usage.py               # token counter, budget check
+│   │   └── runs.py                # run id → RunContext (budget + families), rebuilt from state
 │   ├── agents/
 │   │   ├── base.py                # shared: load prompt → call → validate → repair
 │   │   ├── analyst.py
 │   │   ├── developer.py
-│   │   └── qa.py
+│   │   ├── qa.py
+│   │   ├── wiring.py              # settings → ModelFactory → three agents + sandbox (Deps)
+│   │   └── smoke.py               # temporary: one request end to end (until the Phase 4 CLI)
 │   ├── prompts/
 │   │   ├── analyst.md
 │   │   ├── developer_write.md
@@ -812,6 +878,10 @@ ai-software-dev/
 │   │   ├── production.py
 │   │   ├── verification.py
 │   │   └── finalize.py
+│   ├── bench/                     # Phase 3c: benchmark tasks and the model tournament
+│   │   ├── tasks.py               # task format (§15.1), loader, `check` (reference + mutants)
+│   │   ├── scoring.py             # hidden tests and mutants in a clean container (tests-only)
+│   │   └── tournament.py          # one role, candidate models, other roles pinned (§9.5)
 │   ├── testing/                   # fake agents + fake sandbox (Phase 2), demo
 │   │   ├── fakes.py
 │   │   └── demo.py
@@ -819,14 +889,15 @@ ai-software-dev/
 ├── app/
 │   └── streamlit_app.py
 ├── benchmark/
-│   ├── tasks/
+│   ├── tasks/                     # format in §15.1 (Phase 6a writes the tasks)
 │   │   ├── 001_top_words/
 │   │   │   ├── task.yaml          # request, difficulty, category, function_name, signature
 │   │   │   ├── hidden_test.py     # hidden tests written by humans
+│   │   │   ├── reference.py       # hand-written correct solution
 │   │   │   └── mutants/           # deliberately buggy solutions for the QA tournament (§9.5)
 │   │   └── ...
 │   ├── run_bench.py
-│   └── results/
+│   └── results/                   # tournament.csv (§9.5), benchmark CSVs (§15.5)
 ├── tests/                         # the system's OWN tests
 │   ├── test_schemas.py
 │   ├── test_routing.py            # every routing branch + dispute arbitration + best score
@@ -834,6 +905,10 @@ ai-software-dev/
 │   ├── test_report_parsing.py
 │   ├── test_runner.py             # runner stages with the real tools, via the subprocess backend
 │   ├── test_rate_limit.py
+│   ├── test_quota.py, test_usage.py, test_llm_factory.py, test_llm_check.py
+│   ├── test_agents.py, test_run_context.py, test_graph_abort.py   # agents on fake models, family rule, aborts
+│   ├── test_probe.py, test_factory_pins.py, test_bench.py          # probe, role pins, tasks + tournament
+│   ├── fixtures/bench_tasks/001_clamp/   # a small task in the §15.1 format, for the bench tests only
 │   ├── test_sandbox_security.py   # §8.5 bad programs (needs Docker, marked)
 │   └── test_graph_fake_llm.py     # end-to-end flow with a fake LLM
 └── runs/                          # .gitignore
@@ -851,38 +926,58 @@ workflow:
   require_spec_approval: true
   stagnation_detection: true
   recursion_limit: 30
-  token_budget_per_run: 60000      # exceeding it marks the run "aborted"
+  token_budget_per_run: 60000      # exceeding it marks the run "aborted" (§9.6)
 
-models:                             # each role: ordered list = primary + fallbacks
+# Each role: ordered list = primary + fallbacks (§9.4, §9.7). Starting assignment until the
+# Phase 3 tournament picks the winners. Model ids checked against each provider's /models list.
+# A model whose provider has no API key in .env is skipped with a warning.
+# "family": Developer and QA never use the same family in one run (§9.4).
+# structured_method: verified per role with `python -m devteam.llm.probe` (28 Nov 2026, §9.4).
+models:
   analyst:
-    - { provider: groq,      model: "openai/gpt-oss-20b",    temperature: 0.2, max_tokens: 2500, structured_method: json_schema }
-    - { provider: mistralai, model: "mistral-medium-latest", temperature: 0.2, max_tokens: 2500, structured_method: function_calling }
-    - { provider: google_genai, model: "gemini-3.5-flash-lite", temperature: 0.2, max_tokens: 2500, structured_method: json_schema }
+    - { provider: groq,         model: "openai/gpt-oss-20b",    family: gpt-oss,  temperature: 0.2, max_tokens: 2500, structured_method: json_schema }
+    - { provider: google_genai, model: "gemini-3.5-flash-lite", family: gemini,   temperature: 0.2, max_tokens: 2500, structured_method: json_schema }
+    - { provider: groq,         model: "openai/gpt-oss-120b",   family: gpt-oss,  temperature: 0.2, max_tokens: 2500, structured_method: function_calling }
+    # Nemotron: no valid Spec with any method (probe), commented out
+    # Mistral (paid since the free API tier was removed; no key, decision pending):
+    # - { provider: mistralai, model: "mistral-medium-latest", family: mistral, temperature: 0.2, max_tokens: 2500, structured_method: function_calling }
   developer:
-    - { provider: mistralai, model: "codestral-latest",     temperature: 0.2, fix_temperature: 0.4, max_tokens: 4000, structured_method: function_calling }
-    - { provider: nvidia,    model: "moonshotai/kimi-k2.6", temperature: 0.2, fix_temperature: 0.4, max_tokens: 4000, structured_method: json_schema }
-    - { provider: groq,      model: "openai/gpt-oss-120b",  temperature: 0.2, fix_temperature: 0.4, max_tokens: 4000, structured_method: json_schema }
-    # paid options (can be moved up based on the tournament):
-    # - { provider: deepseek,  model: "deepseek-v4-flash", temperature: 0.2, fix_temperature: 0.4, max_tokens: 4000, structured_method: function_calling }
-    # - { provider: anthropic, model: "claude-sonnet-5-5", supports_temperature: false, max_tokens: 4000, structured_method: json_schema }
+    - { provider: deepseek,     model: "deepseek-flash",        family: deepseek, temperature: 0.2, fix_temperature: 0.4, max_tokens: 8000, structured_method: json_mode }
+    - { provider: groq,         model: "openai/gpt-oss-120b",   family: gpt-oss,  temperature: 0.2, fix_temperature: 0.4, max_tokens: 4000, structured_method: json_schema }
+    - { provider: nvidia,       model: "nvidia/nemotron-3.5-lightning-30b-a3b", family: nemotron, temperature: 0.2, fix_temperature: 0.4, max_tokens: 4000, structured_method: json_schema }
+    # - { provider: mistralai, model: "codestral-latest", family: mistral, temperature: 0.2, fix_temperature: 0.4, max_tokens: 4000, structured_method: function_calling }
+    # - { provider: anthropic, model: "claude-sonnet-5-5", family: claude, max_tokens: 4000, structured_method: json_schema }
   qa:
-    - { provider: nvidia,    model: "moonshotai/kimi-k2.6",  temperature: 0.3, max_tokens: 4000, structured_method: json_schema }
-    - { provider: groq,      model: "qwen/qwen3.6-27b",      temperature: 0.3, max_tokens: 4000, structured_method: json_schema }
-    - { provider: mistralai, model: "mistral-medium-latest", temperature: 0.3, max_tokens: 4000, structured_method: function_calling }
-    # - { provider: anthropic, model: "claude-haiku-5-5", supports_temperature: false, max_tokens: 4000, structured_method: json_schema }
+    # Groq qwen3.8-27b: 1000 output tokens/min, too few for QA (§9.4), commented out
+    - { provider: nvidia,       model: "nvidia/nemotron-3.5-lightning-30b-a3b", family: nemotron, temperature: 0.3, max_tokens: 8000, structured_method: json_schema }
+    - { provider: google_genai, model: "gemini-3.5-flash-lite", family: gemini,   temperature: 0.3, max_tokens: 4000, structured_method: json_schema }
+    - { provider: groq,         model: "openai/gpt-oss-120b",   family: gpt-oss,  temperature: 0.3, max_tokens: 4000, structured_method: json_mode }
+    # - { provider: mistralai, model: "mistral-medium-latest", family: mistral, temperature: 0.3, max_tokens: 4000, structured_method: function_calling }
+    # - { provider: anthropic, model: "claude-haiku-5-5", family: claude, max_tokens: 4000, structured_method: json_schema }
 
-# structured_method values are initial guesses; "devteam models probe" verifies and updates the working method.
-
-rate_limits:                        # update with the values from each console
-  "groq:openai/gpt-oss-120b":   { rpm: 30, tpm: 8000,   rpd: 1000, tpd: 200000 }
-  "groq:openai/gpt-oss-20b":    { rpm: 30, tpm: 8000,   rpd: 1000, tpd: 200000 }
-  "mistralai:*":                { rpm: 60, tpm: 500000 }
-  "nvidia:*":                   { rpm: 40 }
+# Per provider:model ("provider:*" is the default for that provider). rpm/tpm feed the
+# client-side buckets, rpd/tpd the daily quota (§9.6). Groq rpd/tpm read from its
+# x-ratelimit-* response headers on 28 Nov 2026; update from the consoles when they change.
+rate_limits:
+  "groq:openai/gpt-oss-120b":           { rpm: 30, tpm: 8000, rpd: 1000, tpd: 200000 }
+  "groq:openai/gpt-oss-20b":            { rpm: 30, tpm: 8000, rpd: 1000, tpd: 200000 }
+  "groq:qwen/qwen3.8-27b":              { rpm: 30, tpm: 8000, rpd: 1000 }
+  "nvidia:*":                           { rpm: 40 }
   "google_genai:gemini-3.5-flash-lite": { rpm: 15, rpd: 500 }
+  # DeepSeek publishes no fixed limits (dynamic throttling); its 429s are handled by the retries.
+  # "mistralai:*":                      { rpm: 60, tpm: 500000 }
+
+llm:
+  request_timeout_s: 120
+  max_tries: 3                     # per model for 429/transient errors, then the next model
+  max_retry_wait_s: 60             # a longer retry-after skips to the next model instead
+  daily_limit_margin: 0.9          # past 90% of rpd/tpd a model moves to the end of its chain for the day
+  quota_db: "runs/quota.sqlite"
+
 
 sandbox:
   backend: docker                   # docker | subprocess (development only)
-  image: "devteam-sandbox:1"
+  image: "devteam-sandbox:2"        # :2 since Phase 3c (tests-only mode); rebuild with sandbox build
   total_timeout_s: 60
   per_test_timeout_s: 5
   memory: "256m"
@@ -938,6 +1033,37 @@ benchmark:
 - Hidden tests run after the run finishes, in a **separate, clean container**, with only the generated `solution.py` + `hidden_test.py`.
 - There is no spec approval in the benchmark, so it runs with `examples_trusted = False` (§4.2, §5.3).
 
+**Task format (the contract for Phase 6a; fixed in Phase 3c, loaded by `devteam.bench.tasks`).** One folder per task under `benchmark/tasks/`:
+
+```
+benchmark/tasks/007_roman_to_int/      # NNN_short_name: three digits, then snake_case
+├── task.yaml
+├── hidden_test.py
+├── reference.py
+└── mutants/
+    ├── m1_subtractive_pairs.py        # any *.py name; a short hint of the bug helps
+    ├── m2_no_validation.py
+    └── m3_lowercase_accepted.py
+```
+
+```yaml
+# task.yaml (no other keys are allowed)
+request: "a function that converts a Roman numeral string to an integer and raises ValueError for invalid input"
+difficulty: medium                     # easy | medium | hard
+category: parsing                      # free text: strings, numbers, parsing, collections, graphs, ...
+function_name: roman_to_int
+signature: "def roman_to_int(s: str) -> int"   # every parameter and the return value annotated
+```
+
+| File | Rules |
+|---|---|
+| `task.yaml` | `request` is exactly what the system receives (one sentence, as a user would type it). `signature` is forced on the Analyst in benchmark mode, so it must be a valid `def` line whose name is `function_name`, with type annotations on every parameter and on the return value |
+| `hidden_test.py` | pytest tests that import `from solution import <function_name>` (every file under test is copied in as `solution.py`). Only the standard library and `pytest`. Deterministic and fast (well under a second per test: the per-test timeout is 5 s). Test only behavior the `request` states or that any reasonable reading implies; a detail the request leaves open (e.g. tie order) must not be tested |
+| `reference.py` | A hand-written correct solution, standard library only, defining `function_name` at top level. It must pass **every** hidden test |
+| `mutants/*.py` | Copies of the reference with **one** deliberate bug each (off-by-one boundary, wrong ordering, missing exception, ...), same name and signature. Each must fail **at least one** hidden test. The tournament needs 3 per task |
+
+`python -m devteam.bench.tasks check` loads every task (folder name, `task.yaml` schema, imports, function definitions, mutants not identical to the reference) and runs the reference and every mutant against `hidden_test.py` in the sandbox: this is the Phase 6a exit criterion. Hidden tests, reference and mutant runs use the sandbox's tests-only mode (§5.2): no lint or type stage, only pytest on `hidden_test.py` (or QA's tests), so the score measures behavior. The hidden score of a run is `passed / total`, where `total` is the number of hidden tests the reference passes (code that does not even import scores 0 of that total).
+
 ### 15.2 Configurations (ablation)
 
 | Code | Configuration | What it proves |
@@ -964,6 +1090,8 @@ benchmark:
 
 **Plan:** During the benchmark the Analyst role also moves to Mistral (or NIM); Groq stays a fallback only. If that is still not enough, or time gets tight, a $5 DeepSeek top-up is made (300 runs ≈ $1–3). The benchmark starts at least 7 days before delivery; because of quotas it may take 2–3 days.
 
+> **Open (28 Nov 2026):** this plan still rests on Mistral, whose free API tier is gone (§9.2), and Groq's qwen model is limited to 1000 output tokens per minute (§9.4). Without Mistral, the free pool (Groq ~200K tokens/day per model, NIM by requests, Gemini 500 requests/day) cannot carry ~5M tokens in 2–3 days. The plan has to be revised with the Mistral decision: paying for Mistral, a larger DeepSeek top-up, or fewer repetitions/configurations (§16 cut list).
+
 ### 15.5 Metrics
 - **Success rate on hidden tests** (main metric, mean ± std)
 - Success rate on the system's own tests → the gap between the two is the "self-deception rate"
@@ -983,8 +1111,8 @@ With AI assistance each phase will probably take less time than estimated. **Exi
 | **0. Setup** | Week 1 (26–29 Nov) | Both | Repo, `pyproject.toml`, `requirements.txt`, `pre-commit`, `.env`, API keys (Mistral, Groq, NVIDIA NIM, Gemini), Docker check | `pip install -r requirements.txt` and `pytest` work; `docker run hello-world` works; a test request to every provider returns |
 | **1. Sandbox** ✅ | Weeks 1–2 | **A** | `sandbox.Dockerfile`, `runner.py`, `DockerSandbox`, report parsing | Hand-written correct code "passes", buggy code returns the right `stage_failed`; all 9 bad programs in §8.5 are harmless |
 | **2. Graph skeleton** ✅ | Weeks 1–2 | **B** | `schemas`, `state`, `routing`, `graph`, example test generator; **fake LLM** (scripted answers) | One test per routing branch; with the fake LLM the scenarios "passed first time", "passed in round 2", "failed after 3 rounds", "dispute accepted", "dispute → contested", "stagnation" run end to end; no money spent |
-| **6a. Benchmark tasks** | Weeks 1–3 (parallel) | **A** | 20 tasks + `hidden_test.py` + mutants for the tournament | Every hidden test passes 100% against a hand-written reference solution; every mutant fails at least one hidden test |
-| **3. Real agents** | Weeks 2–3 (≤ 10 Dec) | **B** | Model factory, rate limiter and quota tracking; **model probe + tournament** (§9.5); prompts; structured output + repair | Tournament table produced and models chosen per role; 5 simple tasks run end to end; token usage is logged |
+| **6a. Benchmark tasks** | Weeks 1–3 (parallel) | **A** | 20 tasks in the §15.1 format (`task.yaml`, `hidden_test.py`, `reference.py`, `mutants/`); first the 6 tournament tasks (2 easy, 2 medium, 2 hard, 3 mutants each), then the **real tournament run and the model choice per role** (moved here from Phase 3), then the other 14 tasks | `python -m devteam.bench.tasks check` passes: every hidden test passes 100% against the reference solution and every mutant fails at least one hidden test; tournament table produced (`benchmark/results/tournament.csv`) and the winners written to `config.yaml` |
+| **3. Real agents** | Weeks 2–3 (≤ 10 Dec) | **B** | Model factory, rate limiter and quota tracking; **model probe + tournament code** (§9.5); prompts; structured output + repair | Probe run and `structured_method` fixed per model; 5 simple tasks run end to end; token usage is logged; tournament code tested on a fixture task. *The real tournament run and the model choice per role moved to Phase 6a (decision of 28 Nov 2026), because they need the 6 benchmark tasks; until then the §9.4 assignment stays* |
 | **4. CLI + persistence** | Week 3 | **A** | `typer` commands, SQLite checkpoint, spec approval via `interrupt`, output folder and zip | Ready for daily use: `devteam run "..."` does the whole job |
 | **6b. Benchmark run** | Weeks 3–4 (starts 15 Dec at the latest) | **A** | `run_bench.py`, 5 configurations × 3 repetitions | Results table and chart with error bars ready |
 | **5. Streamlit** | Weeks 3–4 | **B** | All panels in §10.2 (synchronous streaming model) | The demo scenario (§18) can be played through the UI without interruption |
@@ -1044,8 +1172,8 @@ With AI assistance each phase will probably take less time than estimated. **Exi
 
 | Decision | Default | When it is settled |
 |---|---|---|
-| Model per role | Starting assignment in §9.4 | Phase 3, based on the model tournament |
-| `structured_method` per model | Guesses in §13 | Phase 3, based on the probe results |
+| Model per role | Starting assignment in §9.4 | Phase 6a, based on the model tournament (moved from Phase 3; needs the benchmark tasks) |
+| `structured_method` per model | Probe result in §9.4, §13 | Settled in Phase 3c (probe of 28 Nov 2026); re-run the probe when a model changes |
 | Is `mypy --strict` blocking? | Yes | Phase 3; if it causes needless loops, only `--disallow-untyped-defs` |
 | Is spec approval on by default? | On (turned off with `--yes` in the CLI) | — |
 | Will a paid model be used? | No | Only for the Developer role if the tournament shows a gap of ≥ 10 points on hidden tests with non-overlapping spread ranges (first candidate DeepSeek V4 Flash, then Claude Sonnet 5.5) |

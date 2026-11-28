@@ -12,6 +12,9 @@ Stages, stopping at the first blocking failure:
     4. types    - mypy on solution.py
     5. tests    - pytest, results read from JUnit XML
 
+With TESTS_ONLY=1 (benchmark: hidden tests, mutants) stages 3 and 4 are skipped and only
+test_solution.py is run, so a score measures behavior, not style or typing.
+
 Every tool runs in a child process whose output goes into a pipe that is read
 with a size cap, so an endless `print` can neither fill memory nor the disk.
 The result is printed as one line: `@@REPORT@@ {json}`.
@@ -67,6 +70,7 @@ class Config:
     pytest_timeout: float
     tool_timeout: float
     mypy_strict: bool
+    tests_only: bool = False
 
     @classmethod
     def from_env(cls) -> Config:
@@ -87,6 +91,7 @@ class Config:
             pytest_timeout=float(env.get("PYTEST_TIMEOUT", "40")),
             tool_timeout=float(env.get("TOOL_TIMEOUT", "30")),
             mypy_strict=env.get("MYPY_STRICT", "1") != "0",
+            tests_only=env.get("TESTS_ONLY", "0") == "1",
         )
 
 
@@ -130,11 +135,10 @@ class ToolResult:
 
 def run_tool(args: list[str], cwd: Path, timeout: float, env: dict[str, str]) -> ToolResult:
     """Run a child process; keep only the first MAX_OUTPUT bytes of its output."""
-    posix = os.name == "posix"
     proc = subprocess.Popen(
         args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        start_new_session=posix,
+        start_new_session=sys.platform != "win32",  # own process group, killed as a whole
     )
     chunks: list[bytes] = []
     kept = 0
@@ -154,17 +158,18 @@ def run_tool(args: list[str], cwd: Path, timeout: float, env: dict[str, str]) ->
         returncode: int | None = proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         returncode = None
-        _kill(proc, posix)
+        _kill(proc)
     thread.join(timeout=5)
     return ToolResult(returncode, b"".join(chunks).decode("utf-8", errors="replace"))
 
 
-def _kill(proc: subprocess.Popen[bytes], posix: bool) -> None:
+def _kill(proc: subprocess.Popen[bytes]) -> None:
     try:
-        if posix:
-            os.killpg(proc.pid, signal.SIGKILL)  # the whole group, children included
-        else:
+        # A sys.platform check (not os.name) lets mypy skip the POSIX-only branch on Windows.
+        if sys.platform == "win32":
             proc.kill()
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)  # the whole group, children included
     except (ProcessLookupError, PermissionError):
         pass
     with contextlib.suppress(subprocess.TimeoutExpired):
@@ -317,6 +322,10 @@ def parse_junit(xml_text: str) -> tuple[list[dict[str, Any]], list[tuple[str, st
     return tests, collection_errors
 
 
+def test_files(cfg: Config) -> tuple[str, ...]:
+    return (TESTS,) if cfg.tests_only else (TESTS, EXAMPLES)
+
+
 def run_tests(cfg: Config, report: Report, env: dict[str, str]) -> None:
     junit = cfg.tmp_dir / "junit.xml"
     junit.unlink(missing_ok=True)
@@ -324,7 +333,7 @@ def run_tests(cfg: Config, report: Report, env: dict[str, str]) -> None:
         sys.executable, "-m", "pytest", "-q", "--tb=short", "-s",
         "-p", "no:cacheprovider", "--rootdir", str(cfg.work_dir),
         f"--timeout={cfg.per_test_timeout:g}", f"--junitxml={junit}",
-        TESTS, EXAMPLES,
+        *test_files(cfg),
     ]
     result = run_tool(args, cfg.work_dir, cfg.pytest_timeout, env)
 
@@ -355,7 +364,7 @@ def run_tests(cfg: Config, report: Report, env: dict[str, str]) -> None:
         report.diagnostics = "\n\n".join(f"{f}:\n{text}" for f, text in collection_errors)
         return
     collected = {t["file"] for t in tests}
-    for test_file in (EXAMPLES, TESTS):
+    for test_file in test_files(cfg):
         if test_file not in collected:
             report.stage_failed, report.failing_file = "collection", test_file
             report.diagnostics = f"no tests were collected from {test_file}\n{result.output}"
@@ -386,7 +395,8 @@ def run(cfg: Config) -> dict[str, Any]:
             report.stage_failed = "collection"
             report.diagnostics = f"missing files: {missing}"
         elif (check_syntax(cfg, report) and check_imports(cfg, report)
-              and check_lint(cfg, report, env) and check_types(cfg, report, env)):
+              and (cfg.tests_only
+                   or (check_lint(cfg, report, env) and check_types(cfg, report, env)))):
             run_tests(cfg, report, env)
     except Exception as exc:  # the runner itself must always produce a report
         report.stage_failed = report.stage_failed or "collection"

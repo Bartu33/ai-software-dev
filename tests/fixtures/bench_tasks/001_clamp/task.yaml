@@ -1,0 +1,6 @@
+# Test fixture for the tournament code (not a benchmark task; those live in benchmark/tasks).
+request: "a function that clamps an integer to the inclusive range from low to high and raises ValueError if low is greater than high"
+difficulty: easy
+category: numbers
+function_name: clamp
+signature: "def clamp(value: int, low: int, high: int) -> int"

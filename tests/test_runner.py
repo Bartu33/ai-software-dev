@@ -138,3 +138,16 @@ def test_secrets_are_not_passed_to_the_code(
     )
     report = _verify(sandbox, test_solution__py=tests)
     assert report.stage_failed is None, report.diagnostics
+
+
+def test_tests_only_skips_static_stages_and_the_examples_file(
+    sandbox: SubprocessSandbox,
+) -> None:
+    # Untyped code fails the types stage normally; in tests-only mode only behavior counts.
+    untyped = "def top_words(text, k=5):\n    return [('a', 1)]\n"
+    files = _files(solution__py=untyped, test_examples__py="")
+    assert sandbox.verify(files, FN).stage_failed in ("types", "collection")
+    report = sandbox.verify(files, FN, tests_only=True)
+    assert report.stage_failed is None, report.diagnostics
+    assert (report.passed, report.failed) == (5, 0)
+    assert {t.file for t in report.tests} == {TESTS_FILE}

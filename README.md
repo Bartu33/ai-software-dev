@@ -9,10 +9,12 @@ Design document: [`docs/ai-software-dev.md`](docs/ai-software-dev.md)
 
 | Phase | Status |
 |---|---|
-| 0. Setup | Partial (`pyproject.toml`, `requirements.txt`, `config.yaml`, Docker; API keys pending) |
+| **0. Setup** | **Done** (`requirements.txt`, `.env` keys, provider ping, pre-commit, Docker) |
 | **1. Sandbox (Docker)** | **Done** |
 | **2. Graph skeleton (fake LLM)** | **Done** |
-| 3-7 | Not started |
+| 3. Real agents | 3a LLM layer, 3b agents, prompts and run aborts, 3c probe, 5 tasks end to end and tournament code done. The real tournament run and the model choice moved to 6a (it needs the benchmark tasks) |
+| 6a. Benchmark tasks | Not started; the task format is fixed (design §15.1) |
+| 4, 5, 6b, 7 | Not started |
 
 ## Setup
 
@@ -23,6 +25,14 @@ Every Python dependency is listed in [`requirements.txt`](requirements.txt).
 python -m venv .venv
 .venv\Scripts\activate            # Windows
 source .venv/bin/activate         # Linux / macOS
+python -m pip install -r requirements.txt
+```
+
+Or, with conda instead of a venv:
+
+```bash
+conda create -n ai python=3.12
+conda activate ai
 python -m pip install -r requirements.txt
 ```
 
@@ -37,6 +47,29 @@ python -m devteam.execution.sandbox build    # build the image (a few minutes th
 python -m devteam.execution.sandbox check    # check Docker and the image
 ```
 
+API keys: copy `.env.example` to `.env` and fill in the keys you have. Groq, NVIDIA NIM and
+Gemini are free (design §9.2); DeepSeek and Mistral are paid and optional (Mistral no longer
+has a free API tier). `.env` is in `.gitignore`; never commit it. A key left empty means that
+provider is not used.
+
+```bash
+copy .env.example .env               # Windows
+cp .env.example .env                 # Linux / macOS
+python -m devteam.llm.ping           # one short request to every provider whose key is set
+python -m devteam.llm.check          # one short request per role, through its fallback chain
+```
+
+`ping` covers Groq, Mistral (paid, optional), NVIDIA NIM, Gemini and DeepSeek (paid, optional). It prints one
+row per provider (`OK`, `FAIL`, or `SKIPPED` when the key is not set) and exits with a non-zero
+code if a configured provider fails.
+
+Install the git hooks once. They run `ruff` and `mypy` from the active environment,
+so activate it before committing:
+
+```bash
+python -m pre_commit install
+```
+
 ## Development
 
 ```bash
@@ -44,8 +77,34 @@ python -m pytest -q                # tests (Docker tests are skipped if Docker/t
 python -m pytest -q -m docker      # only the sandbox security tests
 python -m ruff check src tests     # lint
 python -m mypy                     # type check (--strict)
+python -m pre_commit run --all-files   # the same lint + type checks as the git hook
 python -m devteam.testing.demo     # show the flow in the terminal with fake agents
+python -m devteam.agents.smoke "a function that returns the n-th Fibonacci number"
+python -m devteam.llm.probe        # structured output method per model x schema (real quota)
+python -m devteam.bench.tasks check                       # check the benchmark tasks (Docker)
+python -m devteam.bench.tournament --role developer --models deepseek:deepseek-flash --reps 3
 ```
+
+`devteam.agents.smoke` is a temporary developer command: it runs one request end to end with
+the real agents and the Docker sandbox, without spec approval (like `--yes`), and prints the
+status, the reason, the attempts, the models each role used and the total tokens. It uses
+real API quota. The Phase 4 CLI (`devteam run`) replaces it.
+
+`devteam.llm.probe` asks every configured model (alone, without the fallback chain) for the
+three agent schemas with the agents' real prompts, trying `json_schema`, `function_calling`
+and `json_mode` in that order; a method works when both tries pass the schema and the agent
+checks. It prints a model x schema table and appends one row per try to
+`runs/probe/<date>.csv`. The working method goes into `config.yaml` by hand
+(`structured_method`). Options: `--models`, `--schemas`, `--tries`.
+
+`devteam.bench.tournament` runs candidate models in one role (`developer` or `qa`) on the
+benchmark tasks, with the other roles pinned to one model each (`--fixed analyst=KEY`), and
+scores the final code against the hidden tests (QA: also against the mutants). Rows go to
+`benchmark/results/tournament.csv`; the same command continues where it stopped. The task
+format is in design §15.1; `--tasks-dir` points at another task folder.
+
+The sandbox image is `devteam-sandbox:2` (the runner has a tests-only mode for the benchmark);
+rebuild it with `python -m devteam.execution.sandbox build` if `check` reports it missing.
 
 ## Code layout
 
@@ -58,4 +117,14 @@ python -m devteam.testing.demo     # show the flow in the terminal with fake age
 | `graph.py` | Wires the nodes and edges, sets up the checkpointer |
 | `nodes/` | Graph nodes that connect the agents and the sandbox to the state |
 | `execution/` | Sandbox (Docker + subprocess fallback), the in-container runner and its Dockerfile, report parsing, example test generator, failing test sources |
+| `settings.py` | `config.yaml` settings and the API keys from `.env` |
+| `llm/ping.py` | One test request per configured provider (Phase 0 check) |
+| `llm/factory.py` | Builds the chat models from `config.yaml` and walks each role's fallback chain (retries, family rule); can pin a role to one model |
+| `llm/rate_limit.py`, `llm/quota.py`, `llm/usage.py` | Per-model request/token buckets, daily quota in `runs/quota.sqlite`, per-run token budget |
+| `llm/check.py` | One short request per role through its chain, prints the real token usage |
+| `llm/probe.py` | Structured output probe: the working method per model and schema |
+| `llm/runs.py` | Finds the run's context (token budget, Developer/QA families) by run id; rebuilds it from the state after a restart |
+| `agents/` | Analyst, Developer and QA on top of the model factory: prompt, structured output, checks, one repair call (`base.py`); `wiring.py` builds the real `Deps`; `smoke.py` is the developer smoke run |
+| `prompts/` | The agents' prompts (English, `string.Template` variables), loaded as package data |
+| `bench/` | Benchmark task format and loader (`tasks.py`), hidden-test and mutant scoring (`scoring.py`), model tournament (`tournament.py`) |
 | `testing/` | Scripted fake agents and sandbox, demo |
