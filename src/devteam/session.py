@@ -1,0 +1,135 @@
+"""Running a request through the graph with persistence (design §7, §10.1, §11).
+
+The interface (CLI now, Streamlit in Phase 5) only supplies two callbacks:
+
+- `on_event(event)`: called for every event as it happens;
+- `ask_spec(payload)`: called at the spec approval interrupt; returns
+  `{"approved": True}`, `{"approved": False, "feedback": "..."}`, or `None` to pause.
+
+A paused or interrupted run can be resumed later by its id: the graph state lives in the
+SQLite checkpointer, the run's files in `RunStore`.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+from langgraph.types import Command
+
+from devteam.graph import DevGraph, build_graph, initial_state, run_config, sqlite_checkpointer
+from devteam.ports import Deps
+from devteam.settings import Settings
+from devteam.state import Event, Mode
+from devteam.store import RunStore, models_by_role, total_tokens
+
+SpecAnswer = dict[str, Any] | None
+OnEvent = Callable[[Event], None]
+AskSpec = Callable[[dict[str, Any]], SpecAnswer]
+Outcome = Literal["finished", "paused"]
+
+
+@dataclass
+class RunResult:
+    run_id: str
+    outcome: Outcome  # "paused": stopped at spec approval, resume later
+    state: dict[str, Any] = field(default_factory=dict)
+    output_dir: Path | None = None
+    duration_s: float = 0.0
+
+    @property
+    def status(self) -> str:
+        return str(self.state.get("status", "running"))
+
+
+class Session:
+    def __init__(self, deps: Deps, settings: Settings, *, graph: DevGraph | None = None) -> None:
+        self.settings = settings
+        self.store = RunStore(settings.output.runs_dir)
+        self.graph = graph or build_graph(deps, sqlite_checkpointer(settings.output.checkpoints))
+
+    def start(
+        self,
+        request: str,
+        *,
+        mode: Mode,
+        on_event: OnEvent,
+        ask_spec: AskSpec,
+        forced_signature: str | None = None,
+    ) -> RunResult:
+        state = initial_state(request, settings=self.settings, mode=mode,
+                              forced_signature=forced_signature)
+        run_id = state["run_id"]
+        self.store.save_meta(run_id, request=request, mode=mode, status="running")
+        return self._drive(run_id, state, on_event, ask_spec)
+
+    def resume(self, run_id: str, *, on_event: OnEvent, ask_spec: AskSpec) -> RunResult:
+        """Continue a paused or interrupted run; a finished run is returned as it is."""
+        snapshot = self.graph.get_state(run_config(run_id, self.settings))
+        if not snapshot.values:
+            raise KeyError(f"no checkpoint for run {run_id!r}")
+        if not snapshot.next:
+            return RunResult(run_id, "finished", dict(snapshot.values),
+                             self._existing_output(run_id))
+        if snapshot.interrupts:  # stopped at spec approval: ask again
+            answer = ask_spec(snapshot.interrupts[0].value)
+            if answer is None:
+                return RunResult(run_id, "paused", dict(snapshot.values))
+            return self._drive(run_id, Command(resume=answer), on_event, ask_spec)
+        self.store.save_meta(run_id, status="running")
+        return self._drive(run_id, None, on_event, ask_spec)  # interrupted mid-run
+
+    def state(self, run_id: str) -> dict[str, Any]:
+        return dict(self.graph.get_state(run_config(run_id, self.settings)).values)
+
+    # -----------------------------------------------------------------------------------
+
+    def _drive(self, run_id: str, first_input: Any, on_event: OnEvent,
+               ask_spec: AskSpec) -> RunResult:
+        cfg = run_config(run_id, self.settings)
+        start = time.monotonic()
+        graph_input = first_input
+        try:
+            while True:
+                pending: dict[str, Any] | None = None
+                for update in self.graph.stream(graph_input, cfg, stream_mode="updates"):
+                    for node, values in update.items():
+                        if node == "__interrupt__":
+                            pending = values[0].value
+                            continue
+                        for event in (values or {}).get("events", []):
+                            self.store.append_event(run_id, event)
+                            on_event(event)
+                if pending is None:
+                    break
+                answer = ask_spec(pending)
+                if answer is None:
+                    self.store.save_meta(run_id, status="waiting_for_approval")
+                    return RunResult(run_id, "paused", self.state(run_id),
+                                     duration_s=time.monotonic() - start)
+                graph_input = Command(resume=answer)
+        except KeyboardInterrupt:
+            self.store.save_meta(run_id, status="interrupted")
+            raise
+
+        values = self.state(run_id)
+        output = self.store.write_output(run_id, values)
+        usage = values.get("usage", [])
+        final = values.get("final") or {}
+        self.store.save_meta(
+            run_id,
+            status=values.get("status"),
+            outcome_reason=values.get("outcome_reason"),
+            label=final.get("label"),
+            attempts=values.get("attempt", 0),
+            tokens=total_tokens(usage),
+            models=models_by_role(usage),
+        )
+        return RunResult(run_id, "finished", values, output, time.monotonic() - start)
+
+    def _existing_output(self, run_id: str) -> Path | None:
+        out = self.store.output_dir(run_id)
+        return out if out.is_dir() else None

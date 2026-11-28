@@ -107,8 +107,19 @@ class LLMSettings(BaseModel):
     quota_db: str = "runs/quota.sqlite"
 
 
+class OutputSettings(BaseModel):
+    """Where runs are stored (design §11): checkpoints, events, outputs."""
+
+    runs_dir: str = "runs"
+
+    @property
+    def checkpoints(self) -> Path:
+        return Path(self.runs_dir) / "checkpoints.sqlite"
+
+
 class Settings(BaseModel):
     workflow: WorkflowSettings = Field(default_factory=WorkflowSettings)
+    output: OutputSettings = Field(default_factory=OutputSettings)
     sandbox: SandboxSettings = Field(default_factory=SandboxSettings)
     policy: PolicySettings = Field(default_factory=PolicySettings)
     models: dict[Role, list[ModelSpec]] = Field(default_factory=dict)

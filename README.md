@@ -14,7 +14,8 @@ Design document: [`docs/ai-software-dev.md`](docs/ai-software-dev.md)
 | **2. Graph skeleton (fake LLM)** | **Done** |
 | 3. Real agents | 3a LLM layer, 3b agents, prompts and run aborts, 3c probe, 5 tasks end to end and tournament code done. The real tournament run and the model choice moved to 6a (it needs the benchmark tasks) |
 | 6a. Benchmark tasks | In progress: the 6 tournament tasks (2 easy, 2 medium, 2 hard, 3 mutants each) are in `benchmark/tasks` and pass `bench.tasks check`; human review of the hidden tests, the tournament run and the other 14 tasks are next |
-| 4, 5, 6b, 7 | Not started |
+| **4. CLI + persistence** | **Done** (`python -m devteam run / resume / history / show / sandbox / models / bench`) |
+| 5, 6b, 7 | Not started |
 
 ## Setup
 
@@ -70,6 +71,31 @@ so activate it before committing:
 python -m pre_commit install
 ```
 
+## Usage
+
+```bash
+python -m devteam run "a function that returns the n-th Fibonacci number"   # with spec approval
+python -m devteam run "..." --yes                    # no spec approval
+python -m devteam run "..." --out ./output --max-attempts 5 --show-code
+python -m devteam resume <run_id>                    # continue a paused or interrupted run
+python -m devteam history                            # past runs
+python -m devteam show <run_id> --code --events      # details of one run
+python -m devteam sandbox build | check
+python -m devteam models ping | check | probe
+python -m devteam bench tasks check
+python -m devteam bench tournament --role developer --models deepseek:deepseek-flash --reps 3
+```
+
+`run` shows every step as it happens. With spec approval (the default) it stops after the
+Analyst, shows the specification (signature, parameters, edge cases, examples, assumptions)
+and asks: approve, revise (type what should change), or quit and resume later. Every run is
+stored under `runs/<run_id>/`: `run.json` (what `history` lists), `events.jsonl`, and
+`output/` with `solution.py`, `test_solution.py`, `test_examples.py`, `SPEC.md` and
+`report.json`, plus the same files as `<run_id>.zip`. A run id prefix is enough for `show`
+and `resume`. `devteam ...` works as well once installed, but Windows Smart App Control may
+block the `devteam.exe` launcher; `python -m devteam ...` always works. Runs use real API
+quota.
+
 ## Development
 
 ```bash
@@ -85,10 +111,8 @@ python -m devteam.bench.tasks check                       # check the benchmark 
 python -m devteam.bench.tournament --role developer --models deepseek:deepseek-flash --reps 3
 ```
 
-`devteam.agents.smoke` is a temporary developer command: it runs one request end to end with
-the real agents and the Docker sandbox, without spec approval (like `--yes`), and prints the
-status, the reason, the attempts, the models each role used and the total tokens. It uses
-real API quota. The Phase 4 CLI (`devteam run`) replaces it.
+`devteam.agents.smoke` is the older developer command for one run without spec approval and
+without storing anything; `python -m devteam run "..." --yes` does the same and keeps the run.
 
 `devteam.llm.probe` asks every configured model (alone, without the fallback chain) for the
 three agent schemas with the agents' real prompts, trying `json_schema`, `function_calling`
@@ -116,6 +140,10 @@ date. Rebuild it with `python -m devteam.execution.sandbox build`.
 | `ports.py` | Agent and sandbox interfaces; this is where "QA never sees the code" is enforced structurally |
 | `routing.py` | Router, stagnation check, best-attempt score, dispute arbitration (pure functions) |
 | `graph.py` | Wires the nodes and edges, sets up the checkpointer |
+| `cli.py`, `__main__.py` | The `devteam` command line (`typer` + `rich`) |
+| `session.py` | Runs a request through the graph for any interface: live events, spec approval callback, pause and resume |
+| `store.py` | A run's files under `runs/`: `run.json`, `events.jsonl`, output folder and zip |
+| `policy.py` | Import rule for generated code, shared by the agents' checks (the runner keeps a copy) |
 | `nodes/` | Graph nodes that connect the agents and the sandbox to the state |
 | `execution/` | Sandbox (Docker + subprocess fallback), the in-container runner and its Dockerfile, report parsing, example test generator, failing test sources |
 | `settings.py` | `config.yaml` settings and the API keys from `.env` |

@@ -4,7 +4,7 @@
 | | |
 |---|---|
 | **Project / repository name** | `ai-software-dev` |
-| **Version** | 1.9 (28 November 2026): review fixes after merging Phase 0 and 3 (changes in §2.1) |
+| **Version** | 1.9 (28 November 2026): review fixes after merging Phase 0 and 3, Phase 6a tournament tasks, Phase 4 CLI (changes in §2.1) |
 | **Previous versions** | 1.8: Phase 3c structured output probe, benchmark task format, tournament code. 1.7: Phase 3b real agents, prompts, run aborts; family rule per run refined. 1.6: Phase 3a LLM layer (model factory, rate limits, daily quota, run budget); current model ids. 1.5: Phase 0 tooling (API keys from `.env`, provider ping, pre-commit). 1.4: Phase 1 (Docker sandbox) implemented. 1.3: English code base, `requirements.txt`. 1.2: review fixes, sandbox holes closed, UI decision. 1.1 (22 November 2026): provider-agnostic LLM layer |
 | **Target delivery** | Working prototype + demo, by ~22 December 2026 at the latest |
 | **Platform** | Windows + Docker Desktop (WSL2 backend) |
@@ -60,7 +60,7 @@ The user types a one-sentence software request. The system runs it through a **f
 
 ### 2.1 Change log
 
-**v1.8 → v1.9 (review fixes after the Phase 0 and 3 merge)**
+**v1.8 → v1.9 (review fixes after the Phase 0 and 3 merge, Phase 6a tasks, Phase 4 CLI)**
 
 | # | Change | Section |
 |---|---|---|
@@ -69,6 +69,7 @@ The user types a one-sentence software request. The system runs it through a **f
 | 3 | Mutant scoring: a mutant stopped before any test runs (syntax, banned import, crash on import) is "invalid" and left out of the score instead of counting as caught; `bench.tasks check` reports it as a broken task; the tournament's `mutants_total` counts scorable mutants only | §9.5, §15.1 |
 | 4 | `token_budget_per_run` 60K → 120K: the worst case with the configured `max_tokens` is ~102K (analyst ~4K, both writers ~10K each, 3 rounds × ~26K), and the reasoning models (DeepSeek, Nemotron) use most of their `max_tokens`. It is a runaway guard; real usage is printed by `python -m devteam.agents.smoke` | §9.6, §13 |
 | 5 | Phase 6a started: the 6 tournament tasks in `benchmark/tasks` (001 top_words, 002 is_palindrome: easy; 003 roman_to_int, 004 merge_intervals: medium; 005 shortest_path, 006 min_meeting_rooms: hard), 3 mutants each. `bench.tasks check` passes; a second, independently written correct solution per task also passes every hidden test (the tests do not depend on details of the reference). Human review of the hidden tests is pending | §15.1, §16 |
+| 6 | Phase 4 done: `python -m devteam run / resume / history / show / sandbox / models / bench` (`cli.py`, typer + rich); `session.py` drives a run with two callbacks (events, spec approval) and pauses/resumes from the SQLite checkpoint; `store.py` writes `run.json`, `events.jsonl`, the output folder (`solution.py`, both test files, `SPEC.md`, `report.json`) and a zip under `runs/<run_id>/`; `output.runs_dir` in `config.yaml`. LLM call logs (`runs/<run_id>/llm/`) are left for Phase 7 | §10.1, §11, §12 |
 
 **v1.7 → v1.8 (Phase 3c, probe and tournament code)**
 
@@ -776,18 +777,19 @@ On models that support it: Analyst 0.2, Developer 0.2 (0.4 in fix mode, so it do
 ## 10. Interfaces
 
 ### 10.1 CLI (daily use)
-With `typer` + `rich`:
+With `typer` + `rich` (implemented in Phase 4: `src/devteam/cli.py`, run as `python -m devteam ...`; the `devteam` launcher works too, but Windows Smart App Control may block it):
 ```
 devteam run "Write a function that finds the 5 most frequent words in a text"
 devteam run "..." --yes            # skip spec approval (examples_trusted = False)
-devteam run "..." --out ./output --max-attempts 5
-devteam history                    # past runs (SQLite)
-devteam show <run_id>              # details of a run
-devteam sandbox build | check      # build the image / check Docker
-devteam models probe | tournament  # §9.5
-devteam bench --config F --repeats 3
+devteam run "..." --out ./output --max-attempts 5 --show-code
+devteam resume <run_id>            # continue a run paused at spec approval or interrupted
+devteam history                    # past runs (runs/<run_id>/run.json)
+devteam show <run_id> [--code] [--events]
+devteam sandbox build | check      # build the image / check Docker and the image
+devteam models ping | check | probe
+devteam bench tasks check | tournament ...   # §9.5, §15
 ```
-Live view: one line per node (spinner → ✓/✗), a short event message underneath, and at the end a token/time summary and the path of the output folder.
+Live view: one line per event with ✓ (done), ✗ (failed or a verification round with failing tests) or · (info), under a spinner; at the end a summary (status, reason, result label, attempts, models per role, tokens, time, output folder and zip). Spec approval shows the signature, parameters, edge cases, examples and assumptions and asks: approve / revise (free text) / quit. Quit and Ctrl+C both keep the run: `resume` continues it from the SQLite checkpoint, in a new process if needed; a run id prefix is enough. The graph is driven by `session.py`, which only needs two callbacks (an event sink and the spec question), so the Streamlit app (§10.2) reuses it unchanged.
 
 ### 10.2 Streamlit (demo)
 - **Input field** and a "Require spec approval" toggle.
@@ -822,8 +824,9 @@ Live view: one line per node (spinner → ✓/✗), a short event message undern
 | What | Where | Purpose |
 |---|---|---|
 | Graph checkpoints | `runs/checkpoints.sqlite` (LangGraph `SqliteSaver`) | Resume after `interrupt`, history, debugging |
+| Run record | `runs/<run_id>/run.json` (request, mode, status, label, attempts, tokens, models, timestamps) | `devteam history` / `show` |
 | Event stream | `runs/<run_id>/events.jsonl` | Replaying the UI, report |
-| Outputs | `runs/<run_id>/output/` + zip | Download |
+| Outputs | `runs/<run_id>/output/` (`solution.py`, `test_solution.py`, `test_examples.py`, `SPEC.md`, `report.json`) + `runs/<run_id>/<run_id>.zip` | Download |
 | LLM calls | `runs/<run_id>/llm/*.json` (prompt, response, tokens, time) | Prompt improvement |
 | Quota counter | `runs/quota.sqlite` | Daily limit tracking (§9.6) |
 | LangSmith | optional, if `LANGSMITH_API_KEY` is set | Visual tracing |
@@ -895,7 +898,11 @@ ai-software-dev/
 │   ├── testing/                   # fake agents + fake sandbox (Phase 2), demo
 │   │   ├── fakes.py
 │   │   └── demo.py
-│   └── cli.py
+│   ├── session.py                 # drives a run for any interface: events, spec approval, pause/resume
+│   ├── store.py                   # runs/<run_id>/: run.json, events.jsonl, output/ + zip
+│   ├── policy.py                  # import rule for generated code (shared with the runner)
+│   ├── cli.py                     # `python -m devteam ...` (typer + rich)
+│   └── __main__.py
 ├── app/
 │   └── streamlit_app.py
 ├── benchmark/
@@ -1123,7 +1130,7 @@ With AI assistance each phase will probably take less time than estimated. **Exi
 | **2. Graph skeleton** ✅ | Weeks 1–2 | **B** | `schemas`, `state`, `routing`, `graph`, example test generator; **fake LLM** (scripted answers) | One test per routing branch; with the fake LLM the scenarios "passed first time", "passed in round 2", "failed after 3 rounds", "dispute accepted", "dispute → contested", "stagnation" run end to end; no money spent |
 | **6a. Benchmark tasks** | Weeks 1–3 (parallel) | **A** | 20 tasks in the §15.1 format (`task.yaml`, `hidden_test.py`, `reference.py`, `mutants/`); first the 6 tournament tasks (2 easy, 2 medium, 2 hard, 3 mutants each), then the **real tournament run and the model choice per role** (moved here from Phase 3), then the other 14 tasks | `python -m devteam.bench.tasks check` passes: every hidden test passes 100% against the reference solution and every mutant fails at least one hidden test; tournament table produced (`benchmark/results/tournament.csv`) and the winners written to `config.yaml` |
 | **3. Real agents** | Weeks 2–3 (≤ 10 Dec) | **B** | Model factory, rate limiter and quota tracking; **model probe + tournament code** (§9.5); prompts; structured output + repair | Probe run and `structured_method` fixed per model; 5 simple tasks run end to end; token usage is logged; tournament code tested on a fixture task. *The real tournament run and the model choice per role moved to Phase 6a (decision of 28 Nov 2026), because they need the 6 benchmark tasks; until then the §9.4 assignment stays* |
-| **4. CLI + persistence** | Week 3 | **A** | `typer` commands, SQLite checkpoint, spec approval via `interrupt`, output folder and zip | Ready for daily use: `devteam run "..."` does the whole job |
+| **4. CLI + persistence** ✅ | Week 3 | **A** | `typer` commands, SQLite checkpoint, spec approval via `interrupt`, output folder and zip | Ready for daily use: `devteam run "..."` does the whole job |
 | **6b. Benchmark run** | Weeks 3–4 (starts 15 Dec at the latest) | **A** | `run_bench.py`, 5 configurations × 3 repetitions | Results table and chart with error bars ready |
 | **5. Streamlit** | Weeks 3–4 | **B** | All panels in §10.2 (synchronous streaming model) | The demo scenario (§18) can be played through the UI without interruption |
 | **7. Polish** | Week 4 (≤ 22 Dec) | Both | README (setup and architecture), prompt improvements (based on benchmark failures), demo rehearsal, report | Someone following the README on a clean machine gets the system running in 15 minutes |

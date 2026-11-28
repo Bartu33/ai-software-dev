@@ -88,3 +88,6 @@ policy:
   allowed_imports: []              # extra non-stdlib modules (v2); the stdlib is always allowed
   banned_modules: [os, subprocess, socket, shutil, ctypes, multiprocessing, threading, importlib, pickle, signal, pathlib]
   mypy_strict: true
+
+output:
+  runs_dir: "runs"                 # checkpoints, events, outputs and zips of every run (§11)
