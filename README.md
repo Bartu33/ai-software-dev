@@ -15,7 +15,8 @@ Design document: [`docs/ai-software-dev.md`](docs/ai-software-dev.md)
 | 3. Real agents | 3a LLM layer, 3b agents, prompts and run aborts, 3c probe, 5 tasks end to end and tournament code done. The real tournament run and the model choice moved to 6a (it needs the benchmark tasks) |
 | 6a. Benchmark tasks | In progress: the 6 tournament tasks (2 easy, 2 medium, 2 hard, 3 mutants each) are in `benchmark/tasks` and pass `bench.tasks check`; human review of the hidden tests, the tournament run and the other 14 tasks are next |
 | **4. CLI + persistence** | **Done** (`python -m devteam run / resume / history / show / sandbox / models / bench`) |
-| 5, 6b, 7 | Not started |
+| 5. Streamlit | In progress: 5a main page done (`streamlit run app/main.py`: summary strip, live graph, step feed, workspace tabs for spec approval, code, tests, verification and result with zip). 5b (attempt diff panel, prompt/response panels, history page) is next |
+| 6b, 7 | Not started |
 
 ## Setup
 
@@ -96,13 +97,48 @@ and `resume`. `devteam ...` works as well once installed, but Windows Smart App 
 block the `devteam.exe` launcher; `python -m devteam ...` always works. Runs use real API
 quota.
 
+### Web page (Streamlit)
+
+```bash
+python -m streamlit run app/main.py          # from the project folder; opens http://localhost:8501
+```
+
+The sidebar starts runs: type a request, leave "Require spec approval" on (or off, like
+`--yes`) and press Run; "New run" clears the page. It also shows the id and request of the
+run on screen. The page itself has three parts:
+
+- **Summary strip**: status (running, waiting for approval, passed, failed, contested,
+  paused), fix rounds used (e.g. 1/3), tokens, time ("LLM time" under it when only the
+  model time is known, e.g. after a reload) and one line per role with the models used
+  (`QA · model-a → model-b` after a fallback; provider names in the tooltip).
+- **Graph**: the nodes and edges of the LangGraph graph, colored by state (gray waiting,
+  blue running, green done, red error, yellow waiting for approval). Edges the router took
+  back into the loop carry a counter: `fix ×2` for fix rounds of the Developer or QA,
+  `dispute ×1` for a disputed test sent from the Developer to QA, `revise ×1` for a spec
+  revision. Nodes only report when they finish, so the running node is worked out from the
+  last finished one and the state. The early exits to Finalize (an abort) are drawn
+  faint and only stand out once a run took one.
+- **Two columns**: on the left the steps, one line per event (icon, agent, short message,
+  time), each a collapsible block with the agent's input and output; on the right the
+  workspace tabs: Spec, Code, Tests, Verification (stage by stage, test table, error
+  output) and Result (zip download, tokens, time, models).
+
+With approval on, the run stops after the Analyst: the strip and the graph turn yellow, and
+the Spec tab shows Approve, or a text box and Revise. The run id is kept in the URL
+(`?run=<run_id>`), so reloading the page draws the same run from the checkpoint; a run that
+stopped half way (for example, a click while it was streaming stops the stream) shows a
+Continue button. Runs are the same as on the command line: they are stored under `runs/`
+and `python -m devteam history` / `resume` see them. `DEVTEAM_CONFIG` selects another
+`config.yaml`; the dark theme is in `.streamlit/config.toml`.
+
 ## Development
 
 ```bash
 python -m pytest -q                # tests (Docker tests are skipped if Docker/the image is missing)
 python -m pytest -q -m docker      # only the sandbox security tests
-python -m ruff check src tests     # lint
+python -m ruff check src tests app # lint
 python -m mypy                     # type check (--strict)
+python -m mypy app                 # type check of the Streamlit page
 python -m pre_commit run --all-files   # the same lint + type checks as the git hook
 python -m devteam.testing.demo     # show the flow in the terminal with fake agents
 python -m devteam.agents.smoke "a function that returns the n-th Fibonacci number"
@@ -143,6 +179,8 @@ date. Rebuild it with `python -m devteam.execution.sandbox build`.
 | `cli.py`, `__main__.py` | The `devteam` command line (`typer` + `rich`) |
 | `session.py` | Runs a request through the graph for any interface: live events, spec approval callback, pause and resume |
 | `store.py` | A run's files under `runs/`: `run.json`, `events.jsonl`, output folder and zip |
+| `ui/` | Logic of the Streamlit page without Streamlit: run flow (start, pause at approval, resume), graph view (node states, loop counters, DOT text from the compiled graph), layout (summary strip, step feed, workspace tabs) and panel contents from events and state |
+| `app/main.py` (outside the package) | The Streamlit page; it only draws what `session.py` and `ui/` give it |
 | `policy.py` | Import rule for generated code, shared by the agents' checks (the runner keeps a copy) |
 | `nodes/` | Graph nodes that connect the agents and the sandbox to the state |
 | `execution/` | Sandbox (Docker + subprocess fallback), the in-container runner and its Dockerfile, report parsing, example test generator, failing test sources |

@@ -4,8 +4,8 @@
 | | |
 |---|---|
 | **Project / repository name** | `ai-software-dev` |
-| **Version** | 1.9 (28 November 2026): review fixes after merging Phase 0 and 3, Phase 6a tournament tasks, Phase 4 CLI (changes in §2.1) |
-| **Previous versions** | 1.8: Phase 3c structured output probe, benchmark task format, tournament code. 1.7: Phase 3b real agents, prompts, run aborts; family rule per run refined. 1.6: Phase 3a LLM layer (model factory, rate limits, daily quota, run budget); current model ids. 1.5: Phase 0 tooling (API keys from `.env`, provider ping, pre-commit). 1.4: Phase 1 (Docker sandbox) implemented. 1.3: English code base, `requirements.txt`. 1.2: review fixes, sandbox holes closed, UI decision. 1.1 (22 November 2026): provider-agnostic LLM layer |
+| **Version** | 1.10 (28 November 2026): Phase 5a Streamlit main page and its layout (changes in §2.1) |
+| **Previous versions** | 1.9: review fixes after merging Phase 0 and 3, Phase 6a tournament tasks, Phase 4 CLI. 1.8: Phase 3c structured output probe, benchmark task format, tournament code. 1.7: Phase 3b real agents, prompts, run aborts; family rule per run refined. 1.6: Phase 3a LLM layer (model factory, rate limits, daily quota, run budget); current model ids. 1.5: Phase 0 tooling (API keys from `.env`, provider ping, pre-commit). 1.4: Phase 1 (Docker sandbox) implemented. 1.3: English code base, `requirements.txt`. 1.2: review fixes, sandbox holes closed, UI decision. 1.1 (22 November 2026): provider-agnostic LLM layer |
 | **Target delivery** | Working prototype + demo, by ~22 December 2026 at the latest |
 | **Platform** | Windows + Docker Desktop (WSL2 backend) |
 | **Language** | Python 3.12 |
@@ -59,6 +59,17 @@ The user types a one-sentence software request. The system runs it through a **f
 | 11 | — | Benchmark with hidden tests and ablation experiments | Quality is measured, not claimed |
 
 ### 2.1 Change log
+
+**v1.9 → v1.10 (Phase 5a, Streamlit main page)**
+
+| # | Change | Section |
+|---|---|---|
+| 1 | `app/main.py` (`streamlit run app/main.py`): request field, "Require spec approval" toggle (off = `--yes`), live timeline with one `st.status` block per agent (input/output summary), spec approval screen (Approve / Revise with free text), verification panel (syntax, imports, lint, types, tests ✓/✗, test table with `contested`, truncated error output), result (code viewer, zip via `st.download_button`, tokens/time/models). The entry point is `app/main.py` instead of `app/streamlit_app.py`, so later pages can sit next to it | §10.2, §12 |
+| 2 | The page logic without Streamlit lives in `devteam/ui/`: `flow.py` (start, pause at approval, answer, continue; synchronous, no thread) and `panels.py` (events + state → panel contents). The page only draws, so the logic is tested with fake agents and the page with `streamlit.testing.v1.AppTest` | §10.2, §10.3, §12 |
+| 3 | `Session` additions, all optional (CLI unchanged): `start(..., run_id=...)` so the page knows the id before the stream starts and keeps it in `st.session_state` and in the URL (`?run=`); `on_update(node, values)` gives the raw node updates (spec, code, report) to the live timeline, because events only carry short messages and a step's checkpoint is not written yet when its update arrives; `pending_spec(run_id)` returns the approval payload of a waiting run, so a reloaded page draws the approval screen from the checkpoint | §10.1, §10.2 |
+| 4 | `Session.resume` fix: when every task of a parallel step had written but the step was not committed yet (the stream stopped while their updates were arriving, which is exactly where a Streamlit rerun stops it), `get_state().next` is empty although the run is not finished. `resume` now treats a run as finished only if no tasks are pending either; streaming on applies the pending writes. Replayed steps' `__metadata__` entries are skipped | §10.2 |
+| 5 | Streamlit pinned (`streamlit==1.67.0`, `>=1.67,<2`); `ruff` and a second `mypy --strict` hook cover `app/` | §14, §16 |
+| 6 | Layout revision (still 5a): wide page with a summary strip (status badge, fix rounds, tokens, time, models per role), a live graph (`st.graphviz_chart`, DOT text, `rankdir=LR`) and two columns below it: the step feed (one collapsible block per event with a single state icon, collapsed, the last one open) and the workspace tabs Spec, Code, Tests, Verification, Result (approval at the top of the Spec tab). The graph's nodes and edges come from the compiled graph (`get_graph()`), not from a second list. Nodes write no start event, so `ui/graph_view.py` works out the running node from the last finished node with the graph's routers (`route_after_*`, `routing.evaluate`) and counts how often the loop edges were taken (`fix ×N`, `dispute ×N`, `revise ×N`). The tab list is defined once (`ui/layout.TABS`), so 5b adds Diff and Prompts there. Dark theme in `.streamlit/config.toml` | §10.2, §12 |
 
 **v1.8 → v1.9 (review fixes after the Phase 0 and 3 merge, Phase 6a tasks, Phase 4 CLI)**
 
@@ -805,6 +816,8 @@ Live view: one line per event with ✓ (done), ✗ (failed or a verification rou
 - The flow naturally splits into two parts: up to the `interrupt` (Analyst) and from `resume` to the end (production + verification). The only moment the user clicks is the `interrupt`, and by then the stream has already ended. When "Approve" is clicked the script reruns, `Command(resume=...)` is sent with the `thread_id`, and the second stream starts.
 - Refreshing the page does not lose state, because everything is in the SQLite checkpointer (§7). On reload the last state is drawn with `graph.get_state(cfg)`.
 
+**Implementation (Phase 5a):** `app/main.py` drives the run through `devteam.session.Session` (the same as the CLI) with `ask_spec` returning `None`, so the run pauses at the interrupt; the run id is kept in `st.session_state` and in the URL (`?run=<run_id>`, so a reload of the browser tab finds it). Approve / Revise call `Session.resume` with that one answer; if a revision leads to a new spec, the run pauses again for the next click. After every stream the script reruns and draws the run from the checkpoint (`Session.state`, `Session.pending_spec`). Any click while a run streams makes Streamlit stop the script, and with it the stream; the checkpoint keeps the finished steps and the page shows a Continue button (`Session.resume`). The page logic is in `devteam/ui/` without Streamlit. Layout: summary strip, then the live graph (node colors by state; the running node is derived from the last finished node and the state with the graph's routers, since nodes only report when they finish; loop edges carry `fix ×N` counters), then the step feed on the left and the workspace tabs (Spec with the approval, Code, Tests, Verification, Result) on the right. Phase 5b adds the attempt diff panel and the prompt/response panels as two more tabs, and the history page.
+
 ### 10.3 Why Streamlit? (alternatives considered)
 
 | Option | Pros | Cons | Decision |
@@ -900,11 +913,16 @@ ai-software-dev/
 │   │   └── demo.py
 │   ├── session.py                 # drives a run for any interface: events, spec approval, pause/resume
 │   ├── store.py                   # runs/<run_id>/: run.json, events.jsonl, output/ + zip
+│   ├── ui/                        # page logic without Streamlit (Phase 5)
+│   │   ├── flow.py                # start, pause at spec approval, answer, continue
+│   │   ├── graph_view.py          # node states, loop counters, DOT text of the live graph
+│   │   ├── layout.py              # summary strip, step feed, workspace tabs
+│   │   └── panels.py              # events + state → agent details, verification, result
 │   ├── policy.py                  # import rule for generated code (shared with the runner)
 │   ├── cli.py                     # `python -m devteam ...` (typer + rich)
 │   └── __main__.py
 ├── app/
-│   └── streamlit_app.py
+│   └── main.py                    # Streamlit page (§10.2): only draws, logic in devteam/ui
 ├── benchmark/
 │   ├── tasks/                     # format in §15.1 (Phase 6a writes the tasks)
 │   │   ├── 001_top_words/
@@ -1132,7 +1150,7 @@ With AI assistance each phase will probably take less time than estimated. **Exi
 | **3. Real agents** | Weeks 2–3 (≤ 10 Dec) | **B** | Model factory, rate limiter and quota tracking; **model probe + tournament code** (§9.5); prompts; structured output + repair | Probe run and `structured_method` fixed per model; 5 simple tasks run end to end; token usage is logged; tournament code tested on a fixture task. *The real tournament run and the model choice per role moved to Phase 6a (decision of 28 Nov 2026), because they need the 6 benchmark tasks; until then the §9.4 assignment stays* |
 | **4. CLI + persistence** ✅ | Week 3 | **A** | `typer` commands, SQLite checkpoint, spec approval via `interrupt`, output folder and zip | Ready for daily use: `devteam run "..."` does the whole job |
 | **6b. Benchmark run** | Weeks 3–4 (starts 15 Dec at the latest) | **A** | `run_bench.py`, 5 configurations × 3 repetitions | Results table and chart with error bars ready |
-| **5. Streamlit** | Weeks 3–4 | **B** | All panels in §10.2 (synchronous streaming model) | The demo scenario (§18) can be played through the UI without interruption |
+| **5. Streamlit** | Weeks 3–4 | **B** | All panels in §10.2 (synchronous streaming model). *5a (main page: request, approval, timeline, verification, result) done 28 Nov 2026; 5b: attempt diff panel, prompt/response panels, history page* | The demo scenario (§18) can be played through the UI without interruption |
 | **7. Polish** | Week 4 (≤ 22 Dec) | Both | README (setup and architecture), prompt improvements (based on benchmark failures), demo rehearsal, report | Someone following the README on a clean machine gets the system running in 15 minutes |
 
 **Division of work:** A = sandbox, benchmark, CLI (the deterministic, test-heavy side). B = graph, agents, LLM layer, UI. The contract between the two sides is `schemas.py`; it is frozen together at the end of Phase 0.
