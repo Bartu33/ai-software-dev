@@ -6,7 +6,7 @@ from devteam.agents.analyst import Analyst
 from devteam.agents.developer import Developer
 from devteam.agents.qa import QA
 from devteam.execution.sandbox import make_sandbox
-from devteam.llm.factory import ModelFactory
+from devteam.llm.factory import ModelFactory, preload_providers
 from devteam.llm.runs import RunRegistry
 from devteam.ports import Deps, Sandbox
 from devteam.settings import ApiKeys, Settings
@@ -21,7 +21,12 @@ def build_deps(
 ) -> Deps:
     """One factory and one run registry shared by the three agents, so the budget and
     the Developer/QA family rule are per run, not per agent."""
-    factory = factory or ModelFactory.from_settings(settings, keys)
+    if factory is None:
+        factory = ModelFactory.from_settings(settings, keys)
+        # Import every provider package with a key now, before the graph runs the
+        # Developer and QA in parallel threads (see llm.factory._BUILD_LOCK).
+        preload_providers({spec.provider for specs in settings.models.values() for spec in specs
+                           if keys.for_provider(spec.provider) is not None})
     runs = RunRegistry(settings)
     return Deps(
         analyst=Analyst(factory, runs),

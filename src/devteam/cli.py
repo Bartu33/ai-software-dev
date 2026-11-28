@@ -111,8 +111,12 @@ def render_spec(spec: Spec, revision: int) -> None:
 
 def ask_spec_interactive(payload: dict[str, Any]) -> SpecAnswer:
     render_spec(Spec.model_validate(payload["spec"]), int(payload.get("revision", 0)))
-    choice = Prompt.ask("[bold]Approve the spec?[/] [a]pprove / [r]evise / [q]uit (resume later)",
-                        choices=["a", "r", "q"], default="a")
+    # "\\[" keeps rich from reading [a] as a markup tag
+    choice = Prompt.ask(
+        "[bold]Approve the spec?[/] \\[a]pprove / \\[r]evise / \\[q]uit (resume later)",
+        choices=["a", "r", "q"], default="a", case_sensitive=False,
+    )
+    choice = choice.lower()
     if choice == "a":
         return {"approved": True}
     if choice == "q":

@@ -254,3 +254,14 @@ def test_delegating_commands(monkeypatch: pytest.MonkeyPatch) -> None:
     assert result.exit_code == 3
     assert calls == [["check", "--config", "config.yaml"],
                      ["check", "001", "--tasks-dir", "x"]]
+
+
+def test_approval_prompt_shows_the_keys_and_ignores_case(
+    monkeypatch: pytest.MonkeyPatch, config: Path
+) -> None:
+    use_fakes(monkeypatch)
+    result = runner.invoke(cli.app, ["run", "x", "--config", str(config)], input="A\n",
+                           env={"COLUMNS": "160"})
+    assert result.exit_code == 0, result.output
+    assert "[a]pprove / [r]evise / [q]uit" in result.output
+    assert "Please select one of the available options" not in result.output

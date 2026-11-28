@@ -426,3 +426,47 @@ def test_request_too_large_is_not_retried() -> None:
     too_large = RateLimitError("Request too large for model `x` on output tokens per minute")
     assert not is_transient(too_large)
     assert is_transient(RateLimitError("Rate limit reached for model `x`"))
+
+
+# --- parallel branches ----------------------------------------------------------------
+
+
+def test_models_are_built_one_at_a_time() -> None:
+    """Developer and QA build their first models in two threads at once; LangChain imports
+    provider packages while building, and parallel imports can deadlock. Building is
+    serialized, so at most one build runs at any moment."""
+    import threading
+    import time as _time
+
+    active = 0
+    peak = 0
+    guard = threading.Lock()
+
+    def slow_init(model: str, **kwargs: Any) -> FakeChat:
+        nonlocal active, peak
+        with guard:
+            active += 1
+            peak = max(peak, active)
+        _time.sleep(0.05)
+        with guard:
+            active -= 1
+        return FakeChat([])
+
+    settings = make_settings({
+        "developer": [ms("groq", "dev", "a")],
+        "qa": [ms("nvidia", "qa", "b")],
+    })
+    fac = ModelFactory(settings, keys("groq", "nvidia"), init=slow_init)
+    specs = [settings.models["developer"][0], settings.models["qa"][0]] * 3
+    threads = [threading.Thread(target=fac.build, args=(spec,)) for spec in specs]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert peak == 1
+
+
+def test_preload_providers() -> None:
+    from devteam.llm.factory import preload_providers
+
+    assert preload_providers({"groq", "nvidia", "google_genai", "unknown"}) == []

@@ -18,8 +18,9 @@ Rules:
 - `allowed_imports`: the standard library modules the solution may need (for example
   `re`, `math`, `collections`). `typing` is always allowed. No third-party packages; no
   file system, network or process modules.
-- Write `summary` and `assumptions` in the language of the request (e.g. Turkish for a
-  Turkish request). Everything else (names, docstring, descriptions) is in English.
+- Write `summary` and `assumptions` in the same language as the request: an English request
+  gets English, a request in another language gets that language. Everything else (names,
+  docstring, descriptions) is in English.
 <!-- user -->
 Request:
 $request

@@ -21,6 +21,7 @@ order (daily quota) and the family rule depend on what happened earlier in the r
 
 from __future__ import annotations
 
+import importlib
 import json
 import logging
 import math
@@ -28,7 +29,7 @@ import re
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
@@ -68,6 +69,39 @@ class ChatModel(Protocol):
 
 
 ChatInit = Callable[..., ChatModel]
+
+
+# The parallel branches (developer_write and qa_write) build their first models in two
+# threads at the same time, and LangChain imports the provider package lazily while
+# building. Two threads importing the same packages at once can deadlock in the import
+# system (`_DeadlockError`), so building a model is serialized. Building is cheap; the
+# requests themselves still run in parallel.
+_BUILD_LOCK = threading.RLock()
+
+# Integration package per provider, imported up front by `preload_providers`.
+PROVIDER_MODULES: dict[str, str] = {
+    "groq": "langchain_groq",
+    "mistralai": "langchain_mistralai",
+    "nvidia": "langchain_openai",
+    "google_genai": "langchain_google_genai",
+    "deepseek": "langchain_deepseek",
+    "anthropic": "langchain_anthropic",
+}
+
+
+def preload_providers(providers: Iterable[str]) -> list[str]:
+    """Import the integration packages of `providers` now, in the calling thread, so no
+    worker thread has to import them later. Returns the modules that could not be
+    imported (a missing optional package only matters if that provider is used)."""
+    failed = []
+    with _BUILD_LOCK:
+        for module in ["langchain.chat_models", *sorted({PROVIDER_MODULES[p] for p in providers
+                                                          if p in PROVIDER_MODULES})]:
+            try:
+                importlib.import_module(module)
+            except ImportError:
+                failed.append(module)
+    return failed
 
 
 def init_chat_model(model: str, **kwargs: Any) -> ChatModel:
@@ -367,14 +401,15 @@ class ModelFactory:
         api_key = self.keys.for_provider(spec.provider)
         if api_key is None:
             raise ValueError(f"no API key for {spec.provider}")
-        return build(
-            spec,
-            api_key,
-            fix_mode=fix_mode,
-            max_tokens=max_tokens,
-            timeout_s=self.settings.llm.request_timeout_s,
-            init=self._init,
-        )
+        with _BUILD_LOCK:
+            return build(
+                spec,
+                api_key,
+                fix_mode=fix_mode,
+                max_tokens=max_tokens,
+                timeout_s=self.settings.llm.request_timeout_s,
+                init=self._init,
+            )
 
     def structured(
         self, role: Role, schema: type[BaseModel], run: RunContext, *, fix_mode: bool = False
@@ -419,6 +454,10 @@ class ModelChain:
         self._runnables: dict[str, Invokable] = {}
 
     def _runnable(self, spec: ModelSpec) -> Invokable:
+        with _BUILD_LOCK:  # see _BUILD_LOCK: building may import provider packages
+            return self._build_runnable(spec)
+
+    def _build_runnable(self, spec: ModelSpec) -> Invokable:
         if spec.key not in self._runnables:
             model = self.factory.build(spec, fix_mode=self.fix_mode, max_tokens=self.max_tokens)
             if self.schema is None:

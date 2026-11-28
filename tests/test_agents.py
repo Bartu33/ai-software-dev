@@ -160,7 +160,10 @@ def test_revision_mode_sends_the_previous_spec_and_the_feedback() -> None:
 
 
 def test_analyst_prompt_asks_for_the_users_language() -> None:
-    assert "language of the request" in load_prompt("analyst").system.template
+    prompt = load_prompt("analyst").system.template
+    assert "same language as the request" in prompt
+    # A concrete language as the example made a model answer an English request in it.
+    assert "Turkish" not in prompt
 
 
 # --- Developer --------------------------------------------------------------------------
