@@ -1,0 +1,5 @@
+request: "a function that returns the k most frequent words of a text as (word, count) pairs, where words are separated by whitespace and compared case-insensitively (returned in lowercase), the pairs are sorted by count from high to low and alphabetically on ties, all words are returned when k is larger than the number of distinct words, and a negative k raises ValueError"
+difficulty: easy
+category: strings
+function_name: top_words
+signature: "def top_words(text: str, k: int) -> list[tuple[str, int]]"

@@ -1,0 +1,5 @@
+request: "a function that returns the minimum number of rooms needed to hold a list of meetings, each given as a (start, end) pair of minutes, so that no room has two overlapping meetings; a meeting that ends at the same minute another one starts does not overlap it, an empty list needs 0 rooms, and a meeting whose end is not after its start raises ValueError"
+difficulty: hard
+category: scheduling
+function_name: min_meeting_rooms
+signature: "def min_meeting_rooms(meetings: list[tuple[int, int]]) -> int"

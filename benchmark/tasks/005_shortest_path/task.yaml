@@ -1,0 +1,5 @@
+request: "a function that finds the shortest path between two nodes of a directed graph with non-negative integer edge weights, where the graph is a dict that maps every node to a dict of its neighbors and edge weights (a node without outgoing edges maps to an empty dict); it returns the total distance and the list of nodes from start to goal, returns None if the goal cannot be reached, and raises ValueError if start or goal is not a node of the graph or if any edge weight is negative"
+difficulty: hard
+category: graphs
+function_name: shortest_path
+signature: "def shortest_path(graph: dict[str, dict[str, int]], start: str, goal: str) -> tuple[int, list[str]] | None"

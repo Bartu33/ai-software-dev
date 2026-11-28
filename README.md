@@ -13,7 +13,7 @@ Design document: [`docs/ai-software-dev.md`](docs/ai-software-dev.md)
 | **1. Sandbox (Docker)** | **Done** |
 | **2. Graph skeleton (fake LLM)** | **Done** |
 | 3. Real agents | 3a LLM layer, 3b agents, prompts and run aborts, 3c probe, 5 tasks end to end and tournament code done. The real tournament run and the model choice moved to 6a (it needs the benchmark tasks) |
-| 6a. Benchmark tasks | Not started; the task format is fixed (design §15.1) |
+| 6a. Benchmark tasks | In progress: the 6 tournament tasks (2 easy, 2 medium, 2 hard, 3 mutants each) are in `benchmark/tasks` and pass `bench.tasks check`; human review of the hidden tests, the tournament run and the other 14 tasks are next |
 | 4, 5, 6b, 7 | Not started |
 
 ## Setup

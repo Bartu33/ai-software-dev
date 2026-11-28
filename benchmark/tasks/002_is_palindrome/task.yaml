@@ -1,0 +1,5 @@
+request: "a function that checks whether a text is a palindrome, ignoring letter case and every character that is not a letter or a digit; a text with no letters or digits, including the empty string, counts as a palindrome"
+difficulty: easy
+category: strings
+function_name: is_palindrome
+signature: "def is_palindrome(text: str) -> bool"
