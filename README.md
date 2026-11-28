@@ -13,7 +13,7 @@ Design document: [`docs/ai-software-dev.md`](docs/ai-software-dev.md)
 | **1. Sandbox (Docker)** | **Done** |
 | **2. Graph skeleton (fake LLM)** | **Done** |
 | 3. Real agents | 3a LLM layer, 3b agents, prompts and run aborts, 3c probe, 5 tasks end to end and tournament code done. The real tournament run and the model choice moved to 6a (it needs the benchmark tasks) |
-| 6a. Benchmark tasks | In progress: the 6 tournament tasks (2 easy, 2 medium, 2 hard, 3 mutants each) are in `benchmark/tasks` and pass `bench.tasks check`; human review of the hidden tests, the tournament run and the other 14 tasks are next |
+| 6a. Benchmark tasks | In progress: the 6 tournament tasks (2 easy, 2 medium, 2 hard, 3 mutants each) are reviewed and pass `bench.tasks check`. Tournament run (108 runs, `benchmark/results/tournament.csv`): Developer `gpt-oss-120b` (tied with `deepseek-flash` at 100% on the hidden tests), QA Gemini Flash-Lite (91% of the mutants caught); winners in `config.yaml` (design §9.4, §9.5). The other 14 tasks are next |
 | **4. CLI + persistence** | **Done** (`python -m devteam run / resume / history / show / sandbox / models / bench`) |
 | 5. Streamlit | Done: `streamlit run app/main.py`. 5a: summary strip, live graph, step feed, workspace tabs for spec approval, code, tests, verification and result with zip. 5b: Diff tab (changes per round), Prompts tab (full prompt and answer of every LLM call, logged under `runs/<run_id>/llm/`), History page |
 | 6b, 7 | Not started |
@@ -175,7 +175,9 @@ checks. It prints a model x schema table and appends one row per try to
 `devteam.bench.tournament` runs candidate models in one role (`developer` or `qa`) on the
 benchmark tasks, with the other roles pinned to one model each (`--fixed analyst=KEY`), and
 scores the final code against the hidden tests (QA: also against the mutants). Rows go to
-`benchmark/results/tournament.csv`; the same command continues where it stopped. The task
+`benchmark/results/tournament.csv`; the same command continues where it stopped (it stops on
+429/5xx/timeouts; a run the candidate itself fails, e.g. with a 400 or the length limit, is
+written as `aborted` and scored). The task
 format is in design §15.1; `--tasks-dir` points at another task folder.
 
 The sandbox image is `devteam-sandbox:2`. It is labeled with a hash of the Dockerfile and

@@ -7,7 +7,7 @@ so the SQLite checkpointer can serialize everything without extra work.
 from __future__ import annotations
 
 import operator
-from typing import Annotated, Any, Literal, TypedDict
+from typing import Annotated, Any, Literal, NotRequired, TypedDict
 
 Mode = Literal["interactive", "auto", "benchmark"]
 Status = Literal["running", "passed", "failed", "aborted"]
@@ -55,6 +55,8 @@ class Abort(TypedDict):
     node: str
     reason: str  # "budget_exceeded" | "all_models_failed" | "invalid_agent_output"
     message: str
+    # all_models_failed only: a model hit 429/5xx/timeout, so the same run may work later
+    transient: NotRequired[bool]
 
 
 class FinalOutput(TypedDict):

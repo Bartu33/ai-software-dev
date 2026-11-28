@@ -47,6 +47,8 @@ def abort_reason(exc: AbortError) -> str:
 def aborted(node: str, exc: AbortError) -> NodeUpdate:
     """State update of a node whose agent call ended the run."""
     abort = Abort(node=node, reason=abort_reason(exc), message=str(exc))
+    if isinstance(exc, AllModelsFailed):
+        abort["transient"] = exc.transient
     return {
         "aborts": [abort],
         "events": [event(node, "error", f"Run aborted: {exc}", {"reason": abort["reason"]})],

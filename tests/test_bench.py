@@ -34,7 +34,7 @@ from devteam.bench.tournament import (
     summarize,
 )
 from devteam.execution.sandbox import SubprocessSandbox
-from devteam.llm.factory import AllModelsFailed, ModelFactory
+from devteam.llm.factory import AllModelsFailed, Attempt, ModelFactory
 from devteam.ports import AgentResult, Deps
 from devteam.schemas import (
     EXAMPLES_FILE,
@@ -223,9 +223,11 @@ DEV_CODE = "def clamp(value: int, low: int, high: int) -> int:\n    return value
 class Runs:
     """Builds the scripted agents for every run and records the factory pins."""
 
-    def __init__(self, settings: Settings, *, developer_fails: bool = False) -> None:
+    def __init__(self, settings: Settings, *, developer_fails: bool = False,
+                 failure: list[Attempt] | None = None) -> None:
         self.settings = settings
         self.developer_fails = developer_fails
+        self.failure = failure or []
         self.pins: list[dict[str, str]] = []
         self.analysts: list[ScriptedAnalyst] = []
 
@@ -236,14 +238,17 @@ class Runs:
         self.analysts.append(analyst)
         developer: Any = ScriptedDeveloper(CodeArtifact(code=DEV_CODE, notes=""))
         if self.developer_fails:
-            developer = FailingDeveloper()
+            developer = FailingDeveloper(self.failure)
         return Deps(analyst, developer, ScriptedQA(sample_test_artifact(spec)),
                     ScriptedSandbox([make_report()]), self.settings)
 
 
 class FailingDeveloper:
+    def __init__(self, attempts: list[Attempt]) -> None:
+        self.attempts = attempts
+
     def write(self, spec: Spec) -> AgentResult[CodeArtifact]:
-        raise AllModelsFailed("developer", [])
+        raise AllModelsFailed("developer", self.attempts)
 
     def fix(self, ctx: Any) -> AgentResult[CodeArtifact]:
         raise AssertionError("not reached")
@@ -323,6 +328,55 @@ def test_all_models_failed_stops_without_a_row(tmp_path: Path, task: Task) -> No
     assert report.written == 0
     assert report.stopped is not None and DEV in report.stopped
     assert not t.csv_path.exists()
+
+
+def test_a_transient_failure_stops_without_a_row(tmp_path: Path, task: Task) -> None:
+    t, _ = tournament(tmp_path, task, developer_fails=True,
+                      failure=[Attempt(DEV, "failed", "429 Too Many Requests", transient=True)])
+    report = t.run([DEV], reps=3)
+    assert report.written == 0 and report.stopped is not None
+    assert not t.csv_path.exists()
+
+
+def test_a_lasting_failure_of_the_candidate_is_a_scored_row(tmp_path: Path,
+                                                            task: Task) -> None:
+    # e.g. 400 "Failed to generate JSON": retrying until it works would hide the failure
+    t, _ = tournament(tmp_path, task, developer_fails=True,
+                      failure=[Attempt(DEV, "failed", "BadRequestError: 400")])
+    report = t.run([DEV], reps=2)
+    assert (report.written, report.stopped) == (2, None)
+    row = read_rows(t.csv_path)[0]
+    assert (row["status"], row["outcome_reason"]) == ("aborted", "all_models_failed")
+    assert (row["hidden_passed"], row["hidden_total"]) == ("0", "7")
+    [s] = summarize(read_rows(t.csv_path), "developer")
+    assert s.aborted == 2 and s.hidden_pass == (0.0, 0.0)
+
+
+def test_a_failing_fixed_role_is_retried_then_stops(tmp_path: Path, task: Task) -> None:
+    # QA tournament: the pinned Developer fails, which says nothing about the QA candidate
+    t, runs = tournament(tmp_path, task, role="qa", developer_fails=True,
+                         failure=[Attempt(DEV, "failed", "BadRequestError: 400")])
+    report = t.run([QA_MODEL], reps=2)
+    assert report.written == 0 and report.stopped is not None
+    assert "fixed developer_write failed" in report.stopped
+    assert len(runs.pins) == 3  # the same run three times, then the tournament stops
+    assert not t.csv_path.exists()
+
+
+def test_only_the_candidates_own_node_counts_as_its_failure(tmp_path: Path,
+                                                            task: Task) -> None:
+    t, _ = tournament(tmp_path, task, role="qa")
+    assert t.own_node({"node": "qa_fix"}) and t.own_node({"node": "qa_write"})
+    assert not t.own_node({"node": "developer_write"})
+    assert not t.own_node({"node": "analyst"})
+
+
+def test_all_models_failed_knows_if_waiting_can_help() -> None:
+    lasting = Attempt("a", "failed", "400")
+    assert not AllModelsFailed("qa", [lasting]).transient
+    assert AllModelsFailed("qa", [lasting, Attempt("b", "failed", "503", True)]).transient
+    assert AllModelsFailed("qa", [Attempt("a", "skipped", "no key")]).transient
+    assert AllModelsFailed("qa", []).transient
 
 
 def test_fixed_models_can_be_given(task: Task) -> None:
