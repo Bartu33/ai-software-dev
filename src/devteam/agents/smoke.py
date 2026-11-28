@@ -4,7 +4,7 @@
 
 Runs like `--yes`: no spec approval, so the example tests are not trusted. Prints the
 event stream, then the status, the reason, the number of fix attempts, the models each
-role used and the total tokens. A temporary tool until the Phase 4 CLI exists.
+role used, the total tokens and the time. A temporary tool until the Phase 4 CLI exists.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+import time
 from collections.abc import Sequence
 from typing import Any
 
@@ -30,7 +31,7 @@ def models_by_role(usage: Sequence[Usage]) -> dict[str, list[str]]:
     return roles
 
 
-def summary(out: dict[str, Any]) -> str:
+def summary(out: dict[str, Any], duration_s: float | None = None) -> str:
     usage: list[Usage] = out.get("usage", [])
     total = sum(u["input_tokens"] + u["output_tokens"] for u in usage)
     final = out.get("final") or {}
@@ -43,6 +44,8 @@ def summary(out: dict[str, Any]) -> str:
     rows += [("aborted", f"{a['node']}: {a['message']}") for a in out.get("aborts", [])]
     rows += [(role, ", ".join(models)) for role, models in models_by_role(usage).items()]
     rows.append(("tokens", f"{total} in {len(usage)} calls"))
+    if duration_s is not None:
+        rows.append(("time", f"{duration_s:.1f}s"))
     return "\n".join(f"{label + ':':<11}{value}" for label, value in rows)
 
 
@@ -57,14 +60,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     settings = load_settings(args.config)
     graph = build_graph(build_deps(settings, load_api_keys()))
     state = initial_state(args.request, settings=settings, mode="auto")
+    start = time.monotonic()
     out: dict[str, Any] = dict(graph.invoke(state, run_config(state["run_id"], settings)))
+    duration = time.monotonic() - start
 
     for e in out.get("events", []):
         print(f"{e['node']:<20} {e['kind']:<6} {e['message']}")
     final = out.get("final") or {}
     if args.show_code and final.get("code"):
         print(f"\n--- solution.py ---\n{final['code']}")
-    print(f"\n{summary(out)}")
+    print(f"\n{summary(out, duration)}")
     return 0 if out.get("status") == "passed" else 1
 
 

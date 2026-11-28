@@ -26,7 +26,7 @@ class WorkflowSettings(BaseModel):
 
 class SandboxSettings(BaseModel):
     backend: Literal["docker", "subprocess"] = "docker"
-    image: str = "devteam-sandbox:1"
+    image: str = "devteam-sandbox:2"
     total_timeout_s: float = Field(default=60, gt=0)
     per_test_timeout_s: float = Field(default=5, gt=0)
     memory: str = "256m"

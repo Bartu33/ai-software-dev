@@ -20,6 +20,9 @@ from devteam.testing.fakes import (
     sample_test_artifact,
 )
 
+# Benchmark task fixtures hold pytest files (hidden_test.py) for the sandbox, not for us.
+collect_ignore = ["fixtures"]
+
 
 @dataclass
 class Harness:

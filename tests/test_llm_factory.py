@@ -415,3 +415,14 @@ def test_error_helpers_look_through_wrapped_exceptions() -> None:
     assert not is_transient(ValueError("bad schema"))
     assert is_transient(ConnectionError("reset"))
     assert not is_transient(BudgetExceeded(2, 1))
+
+
+def test_request_too_large_is_not_retried() -> None:
+    from devteam.llm.factory import is_transient
+
+    class RateLimitError(Exception):
+        status_code = 429
+
+    too_large = RateLimitError("Request too large for model `x` on output tokens per minute")
+    assert not is_transient(too_large)
+    assert is_transient(RateLimitError("Rate limit reached for model `x`"))

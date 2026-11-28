@@ -163,19 +163,27 @@ class LLMAgent:
     def _validate[T: BaseModel](
         schema: type[T], value: Any, check: Callable[[T], list[str]]
     ) -> tuple[T | None, str]:
-        if not isinstance(value, dict):
-            return None, "the model returned no structured output"
-        error = value.get("parsing_error")
-        if error is not None:
-            return None, f"the answer does not match the schema: {error}"
-        parsed = value.get("parsed")
-        if parsed is None:
-            return None, "the answer contains no structured output"
-        try:
-            output = parsed if isinstance(parsed, schema) else schema.model_validate(parsed)
-        except ValidationError as exc:
-            return None, f"the answer does not match the schema: {exc}"
-        problems = check(output)
-        if problems:
-            return None, "\n".join(f"- {p}" for p in problems)
-        return output, ""
+        return validate_answer(schema, value, check)
+
+
+def validate_answer[T: BaseModel](
+    schema: type[T], value: Any, check: Callable[[T], list[str]]
+) -> tuple[T | None, str]:
+    """`(output, "")` if the chain's answer is usable, else `(None, problems)`. Also used by
+    the probe (`llm/probe.py`), so it measures what the agents accept."""
+    if not isinstance(value, dict):
+        return None, "the model returned no structured output"
+    error = value.get("parsing_error")
+    if error is not None:
+        return None, f"the answer does not match the schema: {error}"
+    parsed = value.get("parsed")
+    if parsed is None:
+        return None, "the answer contains no structured output"
+    try:
+        output = parsed if isinstance(parsed, schema) else schema.model_validate(parsed)
+    except ValidationError as exc:
+        return None, f"the answer does not match the schema: {exc}"
+    problems = check(output)
+    if problems:
+        return None, "\n".join(f"- {p}" for p in problems)
+    return output, ""

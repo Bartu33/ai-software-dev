@@ -42,9 +42,14 @@ class SandboxUnavailable(RuntimeError):
 
 
 def runner_env(
-    function_name: str, sandbox: SandboxSettings, policy: PolicySettings
+    function_name: str,
+    sandbox: SandboxSettings,
+    policy: PolicySettings,
+    *,
+    tests_only: bool = False,
 ) -> dict[str, str]:
     return {
+        "TESTS_ONLY": "1" if tests_only else "0",
         "FUNCTION_NAME": function_name,
         "BANNED_MODULES": ",".join(policy.banned_modules),
         "ALLOWED_IMPORTS": ",".join(policy.allowed_imports),
@@ -77,7 +82,10 @@ class DockerSandbox:
         self.client = client if client is not None else connect()
         ensure_image(self.client, self.sandbox.image)
 
-    def verify(self, files: Mapping[str, str], function_name: str) -> VerifyReport:
+    def verify(
+        self, files: Mapping[str, str], function_name: str, *, tests_only: bool = False
+    ) -> VerifyReport:
+        """`tests_only=True`: no lint/type stages, only test_solution.py (benchmark)."""
         from docker.types import LogConfig
 
         s = self.sandbox
@@ -99,7 +107,7 @@ class DockerSandbox:
                 security_opt=["no-new-privileges"],
                 volumes={str(work): {"bind": "/work", "mode": "ro"}},
                 working_dir="/work",
-                environment=runner_env(function_name, s, self.policy),
+                environment=runner_env(function_name, s, self.policy, tests_only=tests_only),
                 log_config=LogConfig(
                     type="json-file", config={"max-size": s.log_max_size, "max-file": "1"}
                 ),
@@ -188,7 +196,9 @@ class SubprocessSandbox:
         self.sandbox = sandbox or SandboxSettings(backend="subprocess")
         self.policy = policy or PolicySettings()
 
-    def verify(self, files: Mapping[str, str], function_name: str) -> VerifyReport:
+    def verify(
+        self, files: Mapping[str, str], function_name: str, *, tests_only: bool = False
+    ) -> VerifyReport:
         with tempfile.TemporaryDirectory(prefix="devteam-") as tmp:
             work, scratch = Path(tmp, "work"), Path(tmp, "tmp")
             _write_files(work, files)
@@ -196,7 +206,8 @@ class SubprocessSandbox:
             # A minimal environment: API keys and other secrets are not passed on.
             keep = ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "LANG")
             env = {k: v for k, v in os.environ.items() if k in keep}
-            env.update(runner_env(function_name, self.sandbox, self.policy))
+            env.update(runner_env(function_name, self.sandbox, self.policy,
+                                  tests_only=tests_only))
             env.update(WORK_DIR=str(work), TMP_DIR=str(scratch), PYTHONDONTWRITEBYTECODE="1")
             output, timed_out, code = _run_capped(
                 [sys.executable, str(RUNNER_PATH)], cwd=work, env=env,
