@@ -224,7 +224,9 @@ class Tournament:
             "hidden_detail": hidden.detail,
             "qa_reference_ok": "" if mutants is None else int(mutants.reference_ok),
             "mutants_caught": "" if mutants is None else len(mutants.caught),
-            "mutants_total": "" if mutants is None else len(task.mutants),
+            # scorable mutants only (invalid ones are listed in mutant_detail)
+            "mutants_total": "" if mutants is None else (
+                mutants.total if mutants.reference_ok else len(task.mutants)),
             "mutant_rate": "" if rate is None else f"{rate:.3f}",
             "mutant_detail": "" if mutants is None else mutants.detail,
             "tokens": sum(u["input_tokens"] + u["output_tokens"] for u in usage),

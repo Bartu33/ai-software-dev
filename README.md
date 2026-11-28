@@ -103,8 +103,9 @@ scores the final code against the hidden tests (QA: also against the mutants). R
 `benchmark/results/tournament.csv`; the same command continues where it stopped. The task
 format is in design §15.1; `--tasks-dir` points at another task folder.
 
-The sandbox image is `devteam-sandbox:2` (the runner has a tests-only mode for the benchmark);
-rebuild it with `python -m devteam.execution.sandbox build` if `check` reports it missing.
+The sandbox image is `devteam-sandbox:2`. It is labeled with a hash of the Dockerfile and
+`runner.py`; whenever either changes, `check` (and every run) reports the image as out of
+date. Rebuild it with `python -m devteam.execution.sandbox build`.
 
 ## Code layout
 

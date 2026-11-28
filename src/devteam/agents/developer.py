@@ -12,42 +12,41 @@ from __future__ import annotations
 import ast
 
 from devteam.agents.base import MAX_ERROR_CHARS, LLMAgent, load_prompt, parse_code, spec_json
+from devteam.policy import import_problem
 from devteam.ports import AgentResult, DeveloperFixContext
 from devteam.schemas import CodeArtifact, Spec
+from devteam.settings import PolicySettings
 from devteam.state import RoundSummary
 
-# Always allowed on top of `spec.allowed_imports`: they only serve annotations.
-ALWAYS_ALLOWED = frozenset({"__future__", "typing"})
 FORBIDDEN_NAMES = frozenset({"print", "input"})
 
 
-def _allowed(module: str, allowed: set[str]) -> bool:
-    return any(module == a or module.startswith(f"{a}.") for a in allowed)
+def check_code(code: str, spec: Spec, policy: PolicySettings | None = None) -> list[str]:
+    """Deterministic checks of `solution.py`; any problem triggers the repair call.
 
-
-def check_code(code: str, spec: Spec) -> list[str]:
-    """Deterministic checks of `solution.py`; any problem triggers the repair call."""
+    Imports follow the sandbox's rule (`devteam.policy`): any standard library module
+    that is not banned. `spec.allowed_imports` guides the prompt but is not a hard limit,
+    so code the sandbox would accept is never sent back for repair.
+    """
+    policy = policy or PolicySettings()
     tree, problems = parse_code(code)
     if tree is None:
         return problems
-    allowed = set(spec.allowed_imports) | ALWAYS_ALLOWED
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and node.id in FORBIDDEN_NAMES:
             problems.append(f"`{node.id}` is not allowed (line {node.lineno})")
         elif isinstance(node, ast.Import):
             problems += [
-                f"import of `{a.name}` is not allowed (line {node.lineno}); allowed: "
-                f"{sorted(allowed)}"
+                f"import of `{a.name}` is not allowed (line {node.lineno}): {why}"
                 for a in node.names
-                if not _allowed(a.name, allowed)
+                if (why := import_problem(a.name, policy)) is not None
             ]
         elif isinstance(node, ast.ImportFrom):
             if node.level or node.module is None:
                 problems.append(f"relative imports are not allowed (line {node.lineno})")
-            elif not _allowed(node.module, allowed):
+            elif (why := import_problem(node.module, policy)) is not None:
                 problems.append(
-                    f"import from `{node.module}` is not allowed (line {node.lineno}); "
-                    f"allowed: {sorted(allowed)}"
+                    f"import from `{node.module}` is not allowed (line {node.lineno}): {why}"
                 )
     if not any(
         isinstance(n, ast.FunctionDef) and n.name == spec.function_name for n in tree.body
@@ -56,8 +55,10 @@ def check_code(code: str, spec: Spec) -> list[str]:
     return problems
 
 
-def check_artifact(art: CodeArtifact, spec: Spec, *, fix_mode: bool) -> list[str]:
-    problems = check_code(art.code, spec)
+def check_artifact(
+    art: CodeArtifact, spec: Spec, *, fix_mode: bool, policy: PolicySettings | None = None
+) -> list[str]:
+    problems = check_code(art.code, spec, policy)
     if not fix_mode and art.disputes:
         problems.append("`disputes` must be empty when writing the first draft")
     return problems
@@ -115,7 +116,9 @@ class Developer(LLMAgent):
             spec=spec_json(spec), function_name=spec.function_name
         )
         return self._ask(
-            CodeArtifact, messages, lambda art: check_artifact(art, spec, fix_mode=False)
+            CodeArtifact,
+            messages,
+            lambda art: check_artifact(art, spec, fix_mode=False, policy=self.policy),
         )
 
     def fix(self, ctx: DeveloperFixContext) -> AgentResult[CodeArtifact]:
@@ -135,6 +138,6 @@ class Developer(LLMAgent):
         return self._ask(
             CodeArtifact,
             messages,
-            lambda art: check_artifact(art, ctx.spec, fix_mode=True),
+            lambda art: check_artifact(art, ctx.spec, fix_mode=True, policy=self.policy),
             fix_mode=True,
         )

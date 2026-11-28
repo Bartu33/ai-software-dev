@@ -4,8 +4,8 @@
 | | |
 |---|---|
 | **Project / repository name** | `ai-software-dev` |
-| **Version** | 1.8 (28 November 2026): Phase 3c structured output probe and its config result, benchmark task format, tournament code; the real tournament moved to Phase 6a (changes in §2.1) |
-| **Previous versions** | 1.7: Phase 3b real agents, prompts, run aborts; family rule per run refined. 1.6: Phase 3a LLM layer (model factory, rate limits, daily quota, run budget); current model ids. 1.5: Phase 0 tooling (API keys from `.env`, provider ping, pre-commit). 1.4: Phase 1 (Docker sandbox) implemented. 1.3: English code base, `requirements.txt`. 1.2: review fixes, sandbox holes closed, UI decision. 1.1 (22 November 2026): provider-agnostic LLM layer |
+| **Version** | 1.9 (28 November 2026): review fixes after merging Phase 0 and 3 (changes in §2.1) |
+| **Previous versions** | 1.8: Phase 3c structured output probe, benchmark task format, tournament code. 1.7: Phase 3b real agents, prompts, run aborts; family rule per run refined. 1.6: Phase 3a LLM layer (model factory, rate limits, daily quota, run budget); current model ids. 1.5: Phase 0 tooling (API keys from `.env`, provider ping, pre-commit). 1.4: Phase 1 (Docker sandbox) implemented. 1.3: English code base, `requirements.txt`. 1.2: review fixes, sandbox holes closed, UI decision. 1.1 (22 November 2026): provider-agnostic LLM layer |
 | **Target delivery** | Working prototype + demo, by ~22 December 2026 at the latest |
 | **Platform** | Windows + Docker Desktop (WSL2 backend) |
 | **Language** | Python 3.12 |
@@ -59,6 +59,15 @@ The user types a one-sentence software request. The system runs it through a **f
 | 11 | — | Benchmark with hidden tests and ablation experiments | Quality is measured, not claimed |
 
 ### 2.1 Change log
+
+**v1.8 → v1.9 (review fixes after the Phase 0 and 3 merge)**
+
+| # | Change | Section |
+|---|---|---|
+| 1 | Agent import checks follow the sandbox rule (`devteam/policy.py`): any standard library module that is not banned, plus `policy.allowed_imports`. Before, the Developer check only allowed the spec's `allowed_imports`, so code the sandbox accepts was sent back for repair, and a banned module listed by the Analyst passed the check but failed in the sandbox. The Analyst's `allowed_imports` is now checked against the same rule (a banned or non-stdlib module triggers its repair call). A test keeps the runner's banned list and `PolicySettings` in sync | §4.1, §4.2, §5.2, §9.8 |
+| 2 | The sandbox image carries a `devteam.sandbox` label: a hash of `sandbox.Dockerfile` + `runner.py` (line endings normalized). `ensure_image` rejects an image built from other files ("out of date, rebuild"), so a changed runner can never run silently with an old image and the tag no longer has to be bumped by hand. The tag stays `devteam-sandbox:2` | §8.1 |
+| 3 | Mutant scoring: a mutant stopped before any test runs (syntax, banned import, crash on import) is "invalid" and left out of the score instead of counting as caught; `bench.tasks check` reports it as a broken task; the tournament's `mutants_total` counts scorable mutants only | §9.5, §15.1 |
+| 4 | `token_budget_per_run` 60K → 120K: the worst case with the configured `max_tokens` is ~102K (analyst ~4K, both writers ~10K each, 3 rounds × ~26K), and the reasoning models (DeepSeek, Nemotron) use most of their `max_tokens`. It is a runaway guard; real usage is printed by `python -m devteam.agents.smoke` | §9.6, §13 |
 
 **v1.7 → v1.8 (Phase 3c, probe and tournament code)**
 
@@ -258,7 +267,7 @@ class CodeArtifact(BaseModel):
     disputes: list[Dispute] = []   # fix mode only
 ```
 
-**Rules:** Type annotations are mandatory, `print` and `input` are forbidden, no side effects at module level (importing must run nothing), only modules in `allowed_imports` may be used. A dispute needs a concrete quote from the spec (`spec_quote`); the code checks that the quote really appears in the spec and rejects the dispute otherwise. The fix prompt includes the rule "do not break tests that currently pass".
+**Rules:** Type annotations are mandatory, `print` and `input` are forbidden, no side effects at module level (importing must run nothing), only standard library modules that are not banned may be used (the prompt asks for the ones in `allowed_imports`; the check follows the sandbox rule, §5.2). A dispute needs a concrete quote from the spec (`spec_quote`); the code checks that the quote really appears in the spec and rejects the dispute otherwise. The fix prompt includes the rule "do not break tests that currently pass".
 
 **Disputing example tests:** If `examples_trusted = True` (the user **actually** approved the spec), tests in `test_examples.py` cannot be disputed. If approval was skipped (`--yes`, benchmark mode), `examples_trusted = False` and example tests can be disputed like any other test; such disputes are resolved by a deterministic **router rule**, not by QA (§5.3).
 
@@ -558,7 +567,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp
 WORKDIR /work
 ENTRYPOINT ["python", "/opt/runner.py"]
 ```
-The image is built once (`python -m devteam.execution.sandbox build`; `devteam sandbox build` once the CLI exists). The image tag is `devteam-sandbox:2` since Phase 3c (the runner gained the tests-only mode of §5.2); an older `:1` image is not used, so a machine with only `:1` gets the "build it" message instead of silently running the old runner. No packages are installed at run time; the network is off anyway. `HOME=/tmp` keeps tools from trying to write to the home directory on the read-only file system. Tool versions are pinned to the same versions as the development environment.
+The image is built once (`python -m devteam.execution.sandbox build`; `devteam sandbox build` once the CLI exists). The image tag is `devteam-sandbox:2` since Phase 3c (the runner gained the tests-only mode of §5.2). Since v1.9 the image also carries a `devteam.sandbox` label with a hash of `sandbox.Dockerfile` and `runner.py`; the sandbox refuses an image whose label does not match the current files ("out of date, rebuild it"), so a changed runner can never run with an old image and the tag does not need to be bumped by hand any more. No packages are installed at run time; the network is off anyway. `HOME=/tmp` keeps tools from trying to write to the home directory on the read-only file system. Tool versions are pinned to the same versions as the development environment.
 
 ### 8.2 Run parameters
 
@@ -713,7 +722,7 @@ Commands `python -m devteam.llm.probe` and `python -m devteam.bench.tournament` 
 
 1. **Probe (capability test):** Every model in `config.yaml` (once, without the fallback chain; rate limits and daily quota apply) is asked for the three agent schemas, `Spec`, `CodeArtifact` and `TestArtifact` (its `coverage_map` is a dict, which strict JSON schema modes may reject), with the agents' **real prompts** on a fixed small task (Fibonacci). Methods are tried in the order `json_schema` → `function_calling` → `json_mode`; the first one that works ends the search for that schema. *Works* means: no parsing error, Pydantic validation passes **and** the agent's own checks pass (the same `validate_answer` the agents use), on **both** of 2 tries. A 429/5xx/timeout that outlasts the retries says nothing about the method: that cell is reported as `UNAVAILABLE` and probed again later. Output: a model × schema table (method, latency, tokens, errors) and `runs/probe/<date>.csv` (one row per try). The config is not written by the tool (its comments would be lost); the working method is copied into `structured_method` by hand, per role entry. For `json_mode` the provider only guarantees *some* JSON object, so the model layer adds the JSON schema of the expected output to the system message (`SchemaInstructions` in `factory.py`); the agent prompts stay as they are.
 2. **Tournament:** **6 tasks** from the benchmark (2 easy, 2 medium, 2 hard); each candidate model runs **3 times** per task **in the Developer role** (other roles fixed), i.e. 18 runs per model. Measured: success on hidden tests (mean ± std over the repetitions), number of fix rounds, time, tokens. *Fixed* means pinned: `ModelFactory.pinned` replaces a role's chain with one model and no fallback, so a failing model aborts the run instead of hiding behind a fallback. By default the other roles are pinned to the first model with a key in their chain (`--fixed ROLE=KEY` to choose). A candidate of the same family as the fixed partner (Developer ↔ QA, §9.4) is reported and skipped. Runs are in benchmark mode: the task's signature is forced, no spec approval.
-3. The same is done for the QA role. For QA, the metric is the rate at which it catches **deliberately buggy reference solutions** (mutation testing). 3 mutants are prepared by hand per task (e.g. an off-by-one boundary, wrong ordering, a missing exception). QA's final `test_solution.py` first runs against `reference.py`; if it fails there the tests are wrong, the run gets no mutant score (counted as 0 in the summary) and is listed under "ref fails". Otherwise each mutant runs in its own clean container; a mutant is caught when at least one test fails.
+3. The same is done for the QA role. For QA, the metric is the rate at which it catches **deliberately buggy reference solutions** (mutation testing). 3 mutants are prepared by hand per task (e.g. an off-by-one boundary, wrong ordering, a missing exception). QA's final `test_solution.py` first runs against `reference.py`; if it fails there the tests are wrong, the run gets no mutant score (counted as 0 in the summary) and is listed under "ref fails". Otherwise each mutant runs in its own clean container; a mutant is caught when at least one test fails or times out. A mutant stopped before any test runs (syntax error, banned import, crash on import) is invalid: it is left out of the score, and `bench.tasks check` reports it.
 4. Results go to `benchmark/results/tournament.csv`, one row per (role, model, task, repetition), written as soon as the run is scored. Calling the same command again skips the rows already in the file, so the tournament can be spread over several days of free quota; a run that ends in `all_models_failed` (quota gone, model down) is not written and stops the tournament. At the end a per-model summary is printed. The winners go into `config.yaml`. This table is the answer to "why did we choose this model?" in the report.
 
 > **Moved to Phase 6a (decision of 28 Nov 2026):** Phase 3c built and tested the tournament code on a small fixture task; the real tournament run and the model choice per role need the 6 benchmark tasks and happen in Phase 6a. Until then the starting assignment of §9.4 stays.
@@ -754,7 +763,7 @@ result = chain.invoke(messages)   # ChainResult(value={"raw", "parsed", "parsing
 ### 9.8 Structured output reliability
 - First `with_structured_output` is tried with the model's `structured_method` from the config.
 - On a Pydantic validation error, **one** repair request is made with the error message and the model's previous answer. If that fails too, `AgentOutputError` is raised, the node emits an `error` event and the run becomes `aborted`. There is no endless repair loop.
-- Agent checks in code trigger the same repair: the Analyst's forced signature, the Developer's banned names (`print`, `input`) and imports outside `allowed_imports` (`typing` and `__future__` are always allowed), QA's `from solution import <function_name>`, its `coverage_map` (every edge case, existing test names) and its answers to every dispute.
+- Agent checks in code trigger the same repair: the Analyst's forced signature, the Analyst's `allowed_imports` (no banned or non-stdlib module), the Developer's banned names (`print`, `input`) and imports the sandbox would reject (the same rule as the runner, `devteam/policy.py`: any non-banned standard library module plus `policy.allowed_imports`), QA's `from solution import <function_name>`, its `coverage_map` (every edge case, existing test names) and its answers to every dispute.
 - Extra check for code fields: if `ast.parse(code)` fails, that also triggers a repair (not counted as an attempt, but counted by the token counter).
 - Models that do not support structured output are already eliminated in the probe step (§9.5).
 
@@ -926,7 +935,7 @@ workflow:
   require_spec_approval: true
   stagnation_detection: true
   recursion_limit: 30
-  token_budget_per_run: 60000      # exceeding it marks the run "aborted" (§9.6)
+  token_budget_per_run: 120000     # exceeding it marks the run "aborted" (§9.6); worst case ~102K
 
 # Each role: ordered list = primary + fallbacks (§9.4, §9.7). Starting assignment until the
 # Phase 3 tournament picks the winners. Model ids checked against each provider's /models list.

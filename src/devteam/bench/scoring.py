@@ -6,7 +6,10 @@
   does not even import scores 0 of the real total.
 - Mutants (QA tournament): QA's `test_solution.py` first runs against `reference.py`. If it
   fails there, the tests are wrong and no mutant score is given. Otherwise it runs against
-  every mutant, each in its own container; a mutant is caught when at least one test fails.
+  every mutant, each in its own container; a mutant is caught when at least one test fails
+  or times out. A mutant stopped before any test runs (syntax error, banned import, crash
+  on import) is "invalid": the tests had no chance to catch it, so it is left out of the
+  score, and `check_task` reports it as a broken task.
 
 Every file under test is copied in as `solution.py`, the module the tests import. All
 runs use the sandbox's tests-only mode: no lint or type stage, only test_solution.py.
@@ -51,6 +54,17 @@ def failure(report: VerifyReport) -> str:
     return f"stage {report.stage_failed}: {' '.join(report.diagnostics.split())[:200]}"
 
 
+# A mutant must reach the tests to be judged by them (see the module docstring).
+TEST_STAGES = (None, "tests", "timeout")
+
+
+def mutant_problem(report: VerifyReport) -> str:
+    """Why a mutant never reached the tests ("" if it did)."""
+    if report.stage_failed in TEST_STAGES:
+        return ""
+    return f"stage {report.stage_failed}: {' '.join(report.diagnostics.split())[:200]}"
+
+
 @dataclass(frozen=True)
 class HiddenResult:
     passed: int
@@ -85,6 +99,7 @@ class MutantResult:
     detail: str = ""  # why the tests fail on the reference
     caught: list[str] = field(default_factory=list)
     missed: list[str] = field(default_factory=list)
+    invalid: list[str] = field(default_factory=list)  # never reached the tests; not scored
 
     @property
     def total(self) -> int:
@@ -106,10 +121,17 @@ def run_mutants(sandbox: BenchSandbox, task: Task, tests: str) -> MutantResult:
         return MutantResult(False, problem)
     caught: list[str] = []
     missed: list[str] = []
+    invalid: list[str] = []
     for name, code in task.mutants.items():
         report = run_tests(sandbox, task, code, tests)
-        (caught if report.stage_failed is not None or report.failed else missed).append(name)
-    return MutantResult(True, caught=caught, missed=missed)
+        if mutant_problem(report):
+            invalid.append(name)
+        elif report.stage_failed is not None or report.failed:
+            caught.append(name)
+        else:
+            missed.append(name)
+    detail = f"invalid mutants (not scored): {', '.join(invalid)}" if invalid else ""
+    return MutantResult(True, detail, caught=caught, missed=missed, invalid=invalid)
 
 
 def check_task(sandbox: BenchSandbox, task: Task) -> list[str]:
@@ -124,6 +146,8 @@ def check_task(sandbox: BenchSandbox, task: Task) -> list[str]:
         problems.append("no mutants")
     for name, code in task.mutants.items():
         report = run_tests(sandbox, task, code, task.hidden_test)
-        if report.stage_failed is None and report.failed == 0:
+        if problem := mutant_problem(report):
+            problems.append(f"mutants/{name} never reaches the tests ({problem})")
+        elif report.stage_failed is None and report.failed == 0:
             problems.append(f"mutants/{name} passes every hidden test")
     return problems

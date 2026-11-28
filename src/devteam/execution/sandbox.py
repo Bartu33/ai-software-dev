@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import os
 import shutil
 import subprocess
@@ -147,16 +148,39 @@ def connect() -> Any:
     return client
 
 
+IMAGE_LABEL = "devteam.sandbox"
+BUILD_HINT = "python -m devteam.execution.sandbox build"
+
+
+def sandbox_fingerprint() -> str:
+    """Hash of the Dockerfile and runner.py the image is built from.
+
+    It is stored as a label on the image; an image built from other files is "out of date",
+    so a changed runner can never run silently with an old image. Line endings are
+    normalized, so a Windows checkout (CRLF) and a Linux one give the same hash.
+    """
+    digest = hashlib.sha256()
+    for path in (DOCKERFILE_PATH, RUNNER_PATH):
+        digest.update(path.read_bytes().replace(b"\r\n", b"\n"))
+        digest.update(b"\0")
+    return digest.hexdigest()[:16]
+
+
 def ensure_image(client: Any, image: str) -> None:
     from docker.errors import ImageNotFound
 
     try:
-        client.images.get(image)
+        found = client.images.get(image)
     except ImageNotFound as exc:
         raise SandboxUnavailable(
-            f"Sandbox image '{image}' not found. Build it with: "
-            "python -m devteam.execution.sandbox build"
+            f"Sandbox image '{image}' not found. Build it with: {BUILD_HINT}"
         ) from exc
+    labels = getattr(found, "labels", None) or {}
+    if labels.get(IMAGE_LABEL) != sandbox_fingerprint():
+        raise SandboxUnavailable(
+            f"Sandbox image '{image}' is out of date (runner.py or the Dockerfile changed "
+            f"since it was built). Rebuild it with: {BUILD_HINT}"
+        )
 
 
 def build_image(image: str, *, client: Any = None) -> None:
@@ -174,7 +198,8 @@ def build_image(image: str, *, client: Any = None) -> None:
         shutil.copy(RUNNER_PATH, Path(ctx, "runner.py"))
         try:
             client.images.build(path=ctx, tag=image, rm=True, forcerm=True,
-                                buildargs=build_args)
+                                buildargs=build_args,
+                                labels={IMAGE_LABEL: sandbox_fingerprint()})
         except BuildError as exc:
             log = "".join(str(e.get("stream", "")) for e in exc.build_log)
             raise SandboxUnavailable(f"Image build failed: {exc.msg}\n{log[-2000:]}") from exc

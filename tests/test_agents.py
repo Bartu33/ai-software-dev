@@ -14,6 +14,7 @@ from devteam.llm.runs import run_scope
 from devteam.llm.usage import BudgetExceeded
 from devteam.ports import DeveloperFixContext, QAFixContext
 from devteam.schemas import EXAMPLES_FILE, TESTS_FILE, CodeArtifact, Dispute, DisputeResolution
+from devteam.settings import PolicySettings
 from devteam.state import RoundSummary
 from devteam.testing.fakes import (
     SOLUTION_V1,
@@ -170,8 +171,10 @@ def test_analyst_prompt_asks_for_the_users_language() -> None:
     [
         ("import os\n\ndef top_words(text: str, k: int = 5) -> list[tuple[str, int]]:\n"
          "    return []\n", "import of `os` is not allowed"),
-        ("from re import findall\n\ndef top_words(text: str, k: int = 5) -> list[tuple[str, int]]:"
-         "\n    return []\n", "import from `re` is not allowed"),
+        ("from numpy import array\n\ndef top_words(text: str, k: int = 5) -> "
+         "list[tuple[str, int]]:\n    return []\n", "not in the standard library"),
+        ("import os.path\n\ndef top_words(text: str, k: int = 5) -> list[tuple[str, int]]:\n"
+         "    return []\n", "module `os` is banned"),
         ("def top_words(text: str, k: int = 5) -> list[tuple[str, int]]:\n"
          "    print(text)\n    return []\n", "`print` is not allowed"),
         ("def top_words(text: str, k: int = 5) -> list[tuple[str, int]]:\n"
@@ -190,6 +193,25 @@ def test_code_check_accepts_allowed_imports_and_typing() -> None:
     code = "from __future__ import annotations\nfrom typing import Final\n" + SOLUTION_V1
     assert check_code(code, SPEC) == []
     assert check_code("import collections.abc\n" + SOLUTION_V1, SPEC) == []
+
+
+def test_code_check_follows_the_sandbox_rule_not_the_spec_list() -> None:
+    # `re` is not in SPEC.allowed_imports, but the sandbox accepts any non-banned stdlib
+    # module, so the agent must not send this code back for repair.
+    assert "re" not in SPEC.allowed_imports
+    assert check_code("import re\n" + SOLUTION_V1, SPEC) == []
+    # An extra module allowed by the policy is accepted too.
+    policy = PolicySettings(allowed_imports=["numpy"])
+    assert check_code("import numpy\n" + SOLUTION_V1, SPEC, policy) == []
+
+
+def test_spec_with_a_banned_or_unknown_module_triggers_repair() -> None:
+    bad = sample_spec(allowed_imports=["collections", "os", "requests"])
+    problems = check_spec(bad, None)
+    assert len(problems) == 2
+    assert "`os`" in problems[0] and "banned" in problems[0]
+    assert "`requests`" in problems[1] and "standard library" in problems[1]
+    assert check_spec(SPEC, None) == []
 
 
 def test_import_violation_triggers_repair() -> None:
@@ -334,3 +356,10 @@ def test_same_run_scope_shares_one_context() -> None:
     assert team.runs.current().usage.total_tokens == 300
     with run_scope("run-2"):
         assert team.runs.current().usage.total_tokens == 0
+
+
+def test_agent_policy_matches_the_sandbox_runner() -> None:
+    # runner.py must stay standard-library only, so it keeps its own copy of the rule.
+    from devteam.execution import runner
+
+    assert set(runner.DEFAULT_BANNED) == set(PolicySettings().banned_modules)

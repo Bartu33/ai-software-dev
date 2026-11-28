@@ -30,7 +30,7 @@ from devteam.llm.runs import RunRegistry
 from devteam.llm.usage import BudgetExceeded
 from devteam.ports import AgentResult
 from devteam.schemas import Spec
-from devteam.settings import Role
+from devteam.settings import PolicySettings, Role
 from devteam.state import Usage
 
 log = logging.getLogger(__name__)
@@ -129,6 +129,10 @@ class LLMAgent:
     def __init__(self, factory: ModelFactory, runs: RunRegistry) -> None:
         self.factory = factory
         self.runs = runs
+
+    @property
+    def policy(self) -> PolicySettings:
+        return self.factory.settings.policy
 
     def _ask[T: BaseModel](
         self,

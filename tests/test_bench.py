@@ -186,6 +186,28 @@ def test_mutants_are_scored_only_if_the_tests_pass_on_the_reference(task: Task) 
     assert run_mutants(BenchFake(answer), task, "").detail == "the run produced no tests"
 
 
+def test_mutant_that_never_reaches_the_tests_is_not_scored(task: Task) -> None:
+    m1, m2 = task.mutants.values()
+
+    def answer(solution: str, tests: str) -> VerifyReport:
+        # m2 stands for a mutant that is rejected before any test runs (e.g. a banned import)
+        return {task.reference: _report(4), m1: _report(3, 1),
+                m2: _report(0, stage="imports")}[solution]
+
+    result = run_mutants(BenchFake(answer), task, "QA TESTS")
+    assert (result.caught, result.missed, result.invalid) == (["m1_upper_bound.py"], [],
+                                                             ["m2_no_error.py"])
+    assert result.rate == 1.0  # 1 of the 1 scorable mutants
+    assert "m2_no_error.py" in result.detail
+
+    def hidden(solution: str, tests: str) -> VerifyReport:
+        return {task.reference: _report(7), m1: _report(6, 1),
+                m2: _report(0, stage="syntax")}[solution]
+
+    problems = check_task(BenchFake(hidden), task)
+    assert problems == ["mutants/m2_no_error.py never reaches the tests (stage syntax: )"]
+
+
 def test_failure_text() -> None:
     assert failure(_report(3)) == ""
     assert failure(_report(0)) == "no tests ran"

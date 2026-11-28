@@ -5,8 +5,10 @@ from __future__ import annotations
 import ast
 
 from devteam.agents.base import LLMAgent, load_prompt, spec_json
+from devteam.policy import import_problem
 from devteam.ports import AgentResult
 from devteam.schemas import Spec, parse_signature
+from devteam.settings import PolicySettings
 
 
 def same_signature(a: str, b: str) -> bool:
@@ -17,13 +19,21 @@ def same_signature(a: str, b: str) -> bool:
         return False
 
 
-def check_spec(spec: Spec, forced_signature: str | None) -> list[str]:
+def check_spec(
+    spec: Spec, forced_signature: str | None, policy: PolicySettings | None = None
+) -> list[str]:
+    policy = policy or PolicySettings()
+    problems = [
+        f"`allowed_imports` lists `{module}`, which the sandbox rejects: {why}"
+        for module in spec.allowed_imports
+        if (why := import_problem(module, policy)) is not None
+    ]
     if forced_signature is not None and not same_signature(spec.signature, forced_signature):
-        return [
+        problems.append(
             f"`signature` must be exactly `{forced_signature}` (the task fixes it), "
             f"got `{spec.signature}`; `function_name` must match it too"
-        ]
-    return []
+        )
+    return problems
 
 
 class Analyst(LLMAgent):
@@ -53,4 +63,6 @@ class Analyst(LLMAgent):
         messages = load_prompt("analyst").messages(
             request=request, extra="\n\n".join(extra) or "(none)"
         )
-        return self._ask(Spec, messages, lambda spec: check_spec(spec, forced_signature))
+        return self._ask(
+            Spec, messages, lambda spec: check_spec(spec, forced_signature, self.policy)
+        )

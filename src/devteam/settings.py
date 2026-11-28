@@ -21,7 +21,7 @@ class WorkflowSettings(BaseModel):
     require_spec_approval: bool = True
     stagnation_detection: bool = True
     recursion_limit: int = Field(default=30, ge=10)
-    token_budget_per_run: int = Field(default=60_000, ge=1)
+    token_budget_per_run: int = Field(default=120_000, ge=1)
 
 
 class SandboxSettings(BaseModel):
