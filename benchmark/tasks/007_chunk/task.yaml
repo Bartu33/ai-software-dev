@@ -1,0 +1,5 @@
+request: "a function that splits a list into consecutive chunks of a given size, keeping the original order, where the last chunk may be shorter, an empty list gives an empty list, and a size of zero or less raises ValueError"
+difficulty: easy
+category: collections
+function_name: chunk
+signature: "def chunk(items: list[int], size: int) -> list[list[int]]"
