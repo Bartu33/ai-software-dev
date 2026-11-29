@@ -20,6 +20,7 @@ docker==7.2.0
 tenacity==9.1.4                  # 429 / transient error retries (design §9.6)
 typer==0.29.3                    # CLI (design §10.1)
 rich==15.0.0                     # CLI output
+streamlit==1.67.0                # demo UI: streamlit run app/main.py (design §10.2)
 
 # --- LLM providers (design §9, §14) ------------------------------------------
 langchain==1.5.2

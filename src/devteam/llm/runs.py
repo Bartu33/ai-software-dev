@@ -31,15 +31,16 @@ _PAIRED: dict[str, Role] = {role: role for role in PARTNER_ROLE}
 class RunScope:
     run_id: str
     usage: Sequence[Usage]  # the run's usage so far, as stored in the graph state
+    attempt: int = 0  # fix rounds finished so far; only for the LLM call log
 
 
 _current: ContextVar[RunScope | None] = ContextVar("devteam_run_scope", default=None)
 
 
 @contextmanager
-def run_scope(run_id: str, usage: Sequence[Usage] = ()) -> Iterator[RunScope]:
+def run_scope(run_id: str, usage: Sequence[Usage] = (), attempt: int = 0) -> Iterator[RunScope]:
     """Mark the agent calls inside the block as belonging to `run_id`."""
-    scope = RunScope(run_id, tuple(usage))
+    scope = RunScope(run_id, tuple(usage), attempt)
     token = _current.set(scope)
     try:
         yield scope

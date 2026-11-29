@@ -5,7 +5,8 @@
     └── <run_id>/
         ├── run.json                request, status, timestamps, tokens: what `history` lists
         ├── events.jsonl            the event stream, one JSON object per line
-        ├── output/                 solution.py, test_solution.py, test_examples.py,
+        ├── llm/                    one JSON file per LLM call: 001-analyst.json, ...
+        ├── output/                solution.py, test_solution.py, test_examples.py,
         │                           SPEC.md, report.json
         └── <run_id>.zip            the output folder as one download
 """
@@ -13,7 +14,9 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
+import threading
 import zipfile
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
@@ -24,6 +27,11 @@ from devteam.schemas import EXAMPLES_FILE, SOLUTION_FILE, TESTS_FILE, Spec
 from devteam.state import Event, Usage
 
 OUTPUT_FILES = (SOLUTION_FILE, TESTS_FILE, EXAMPLES_FILE, "SPEC.md", "report.json")
+
+# The parallel Developer and QA branches log their calls at the same moment; the lock
+# keeps the sequence numbers unique within the process, the exclusive create across them.
+_LLM_LOCK = threading.Lock()
+_LLM_FILE = re.compile(r"^(\d+)-[\w.-]+\.json$")
 
 
 def now() -> str:
@@ -122,6 +130,39 @@ class RunStore:
             return []
         return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
                 if line.strip()]
+
+    # --- LLM calls ---------------------------------------------------------------------
+
+    def llm_dir(self, run_id: str) -> Path:
+        return self.dir(run_id) / "llm"
+
+    def write_llm_call(self, run_id: str, record: Mapping[str, Any]) -> Path:
+        """Write one call as `llm/<seq>-<node>.json`; `seq` counts the run's calls from 1."""
+        folder = self.llm_dir(run_id)
+        folder.mkdir(parents=True, exist_ok=True)
+        node = re.sub(r"[^\w.-]", "_", str(record.get("node") or "call"))
+        with _LLM_LOCK:
+            seq = 1 + max((int(m.group(1)) for p in folder.iterdir()
+                           if (m := _LLM_FILE.match(p.name))), default=0)
+            while True:
+                path = folder / f"{seq:03d}-{node}.json"
+                text = json.dumps({"seq": seq, **record}, ensure_ascii=False, indent=2,
+                                  default=str)
+                try:
+                    with path.open("x", encoding="utf-8", newline="\n") as f:
+                        f.write(text + "\n")
+                    return path
+                except FileExistsError:  # another process took this number
+                    seq += 1
+
+    def load_llm_calls(self, run_id: str) -> list[dict[str, Any]]:
+        """The run's logged calls in order; empty for runs from before the call log."""
+        folder = self.llm_dir(run_id)
+        if not folder.is_dir():
+            return []
+        calls = [json.loads(p.read_text(encoding="utf-8")) for p in folder.iterdir()
+                 if _LLM_FILE.match(p.name)]
+        return sorted(calls, key=lambda c: int(c.get("seq", 0)))
 
     # --- output ------------------------------------------------------------------------
 

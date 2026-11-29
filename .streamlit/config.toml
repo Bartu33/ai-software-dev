@@ -1,0 +1,10 @@
+# Theme of the page in app/main.py; read when streamlit is started from the project folder.
+[theme]
+base = "dark"
+primaryColor = "#7c83fd"
+backgroundColor = "#14161c"
+secondaryBackgroundColor = "#1e2129"
+textColor = "#e6e7eb"
+
+[client]
+toolbarMode = "minimal"

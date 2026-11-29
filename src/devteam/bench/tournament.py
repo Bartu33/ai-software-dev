@@ -15,9 +15,14 @@ tournament, QA's final tests are also scored against the mutants (`scoring.py`).
 Every finished run is one row of `benchmark/results/tournament.csv`, written at once. A
 second call with the same arguments skips the (role, model, task, rep) rows already in
 the file, so the tournament can be spread over several days of free quota. A run that ends
-with `all_models_failed` (quota gone, model down) is not written: the tournament stops
-there and the same command continues later. A candidate of the fixed partner's model
-family (Developer <-> QA, §9.4) is reported and skipped.
+with `all_models_failed` because of 429/5xx/timeouts (quota gone, model down) is not
+written: the tournament stops there and the same command continues later. When the
+candidate itself fails for good in its own role (e.g. 400 "Failed to generate JSON",
+length limit, invalid output after the repair), the run is written as `aborted` and scored
+like any other run: retrying it until it works would hide the model's failures. A run that
+a pinned partner ends (no answer or invalid output) says nothing about the candidate: it
+is tried again, and after three such tries the tournament stops. A candidate of the fixed
+partner's model family (Developer <-> QA, §9.4) is reported and skipped.
 """
 
 from __future__ import annotations
@@ -66,6 +71,14 @@ MakeDeps = Callable[[ModelFactory], Deps]
 
 class StopTournament(RuntimeError):
     """A run could not reach a model; the rest waits for the next call."""
+
+
+class FixedRoleFailed(RuntimeError):
+    """A pinned partner (not the candidate) ended the run; the run says nothing about the
+    candidate and is tried again."""
+
+
+FIXED_ROLE_TRIES = 3  # a fixed role that keeps failing stops the tournament
 
 
 def fixed_models(
@@ -161,7 +174,7 @@ class Tournament:
                         report.already_done += 1
                         continue
                     try:
-                        row = self.run_one(factory, model, task, rep)
+                        row = self.run_with_retries(factory, model, task, rep)
                     except StopTournament as exc:
                         report.stopped = str(exc)
                         return report
@@ -176,6 +189,18 @@ class Tournament:
             self._totals[task.id] = reference_total(self.sandbox, task)
         return self._totals[task.id]
 
+    def run_with_retries(self, factory: ModelFactory, model: str, task: Task,
+                         rep: int) -> dict[str, Any]:
+        for _ in range(FIXED_ROLE_TRIES - 1):
+            try:
+                return self.run_one(factory, model, task, rep)
+            except FixedRoleFailed as exc:
+                log.warning("%s; trying the run again", exc)
+        try:
+            return self.run_one(factory, model, task, rep)
+        except FixedRoleFailed as exc:
+            raise StopTournament(f"{exc} ({FIXED_ROLE_TRIES} tries)") from exc
+
     def run_one(self, factory: ModelFactory, model: str, task: Task, rep: int) -> dict[str, Any]:
         total = self.hidden_total(task)  # also proves the reference passes before spending
         graph = build_graph(self.make_deps(factory))
@@ -185,16 +210,26 @@ class Tournament:
         out: dict[str, Any] = dict(graph.invoke(state, run_config(state["run_id"],
                                                                   self.settings)))
         duration = self.clock() - start
-        if out.get("outcome_reason") == "all_models_failed":
+        reason = out.get("outcome_reason")
+        if reason in ("all_models_failed", "invalid_agent_output"):
             first = out.get("aborts", [{}])[0]
-            raise StopTournament(f"{model} on {task.id} rep {rep}: {first.get('message', '')}")
+            where = f"{model} on {task.id} rep {rep}: {first.get('message', '')}"
+            if not self.own_node(first):
+                raise FixedRoleFailed(f"fixed {first.get('node')} failed; {where}")
+            if reason == "all_models_failed" and first.get("transient") is not False:
+                raise StopTournament(where)
 
         final = out.get("final") or {}
         hidden = run_hidden(self.sandbox, task, final.get("code", ""), total)
-        mutants = (run_mutants(self.sandbox, task, final.get("tests", ""))
-                   if self.role == "qa" else None)
+        tests = final.get("tests", "")
+        # a QA run that aborted before writing any tests gets no mutant score (counts as 0)
+        mutants = run_mutants(self.sandbox, task, tests) if self.role == "qa" and tests else None
         usage: list[Usage] = out.get("usage", [])
         return self._row(model, task, rep, out, hidden, mutants, usage, duration)
+
+    def own_node(self, abort: Mapping[str, Any]) -> bool:
+        """The abort came from the candidate's role, not from a pinned partner."""
+        return str(abort.get("node", "")).startswith(f"{self.role}_")
 
     def _row(
         self,
@@ -256,6 +291,7 @@ class ModelSummary:
     tokens: float
     mutants: tuple[float, float] | None = None  # QA: mutant catch rate, over reps
     reference_fails: int = 0  # QA: runs whose tests failed on the reference
+    aborted: int = 0  # runs that ended "aborted" (candidate failed, budget)
 
 
 def summarize(rows: Sequence[Mapping[str, str]], role: str,
@@ -287,6 +323,7 @@ def summarize(rows: Sequence[Mapping[str, str]], role: str,
             tokens=statistics.fmean(float(r["tokens"]) for r in mine),
             mutants=mutants,
             reference_fails=sum(r["qa_reference_ok"] == "0" for r in mine),
+            aborted=sum(r.get("status") == "aborted" for r in mine),
         ))
     return out
 
@@ -295,14 +332,16 @@ def format_summary(summaries: Sequence[ModelSummary]) -> str:
     def pct(ms: tuple[float, float]) -> str:
         return f"{ms[0] * 100:.0f}% ± {ms[1] * 100:.0f}"
 
-    header = ["model", "runs", "hidden pass", "hidden tests", "fix rounds", "time", "tokens"]
+    header = ["model", "runs", "aborted", "hidden pass", "hidden tests", "fix rounds", "time",
+              "tokens"]
     qa = any(s.mutants is not None for s in summaries)
     if qa:
         header += ["mutants caught", "ref fails"]
     rows = []
     for s in summaries:
-        row = [s.model, str(s.runs), pct(s.hidden_pass), f"{s.hidden_tests * 100:.0f}%",
-               f"{s.fix_rounds:.1f}", f"{s.duration_s:.0f}s", f"{s.tokens:.0f}"]
+        row = [s.model, str(s.runs), str(s.aborted), pct(s.hidden_pass),
+               f"{s.hidden_tests * 100:.0f}%", f"{s.fix_rounds:.1f}",
+               f"{s.duration_s:.0f}s", f"{s.tokens:.0f}"]
         if qa:
             row += [pct(s.mutants or (0.0, 0.0)), str(s.reference_fails)]
         rows.append(row)

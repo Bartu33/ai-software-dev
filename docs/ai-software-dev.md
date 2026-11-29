@@ -4,14 +4,14 @@
 | | |
 |---|---|
 | **Project / repository name** | `ai-software-dev` |
-| **Version** | 1.9 (28 November 2026): review fixes after merging Phase 0 and 3, Phase 6a tournament tasks, Phase 4 CLI (changes in §2.1) |
-| **Previous versions** | 1.8: Phase 3c structured output probe, benchmark task format, tournament code. 1.7: Phase 3b real agents, prompts, run aborts; family rule per run refined. 1.6: Phase 3a LLM layer (model factory, rate limits, daily quota, run budget); current model ids. 1.5: Phase 0 tooling (API keys from `.env`, provider ping, pre-commit). 1.4: Phase 1 (Docker sandbox) implemented. 1.3: English code base, `requirements.txt`. 1.2: review fixes, sandbox holes closed, UI decision. 1.1 (22 November 2026): provider-agnostic LLM layer |
+| **Version** | 1.12 (28 November 2026): Phase 6a model tournament run, model choice per role (changes in §2.1) |
+| **Previous versions** | 1.11: Phase 5b Diff and Prompts tabs, LLM call log, History page. 1.10: Phase 5a Streamlit main page and its layout. 1.9: review fixes after merging Phase 0 and 3, Phase 6a tournament tasks, Phase 4 CLI. 1.8: Phase 3c structured output probe, benchmark task format, tournament code. 1.7: Phase 3b real agents, prompts, run aborts; family rule per run refined. 1.6: Phase 3a LLM layer (model factory, rate limits, daily quota, run budget); current model ids. 1.5: Phase 0 tooling (API keys from `.env`, provider ping, pre-commit). 1.4: Phase 1 (Docker sandbox) implemented. 1.3: English code base, `requirements.txt`. 1.2: review fixes, sandbox holes closed, UI decision. 1.1 (22 November 2026): provider-agnostic LLM layer |
 | **Target delivery** | Working prototype + demo, by ~22 December 2026 at the latest |
 | **Platform** | Windows + Docker Desktop (WSL2 backend) |
 | **Language** | Python 3.12 |
 | **Orchestration** | LangGraph |
 | **Interfaces** | CLI (`typer` + `rich`) + Streamlit (demo); rationale in §10.3 |
-| **LLM** | Provider-agnostic. Free pool: Groq + NVIDIA NIM (+ Gemini Flash-Lite as fallback). Paid options: DeepSeek V4 Flash (very cheap) / Mistral (its free API tier was removed) / Claude Sonnet 5.5 (highest quality). The final choice is made by the model tournament in Phase 3 (§9) |
+| **LLM** | Provider-agnostic. Free pool: Groq + NVIDIA NIM (+ Gemini Flash-Lite as fallback). Paid options: DeepSeek V4 Flash (very cheap) / Mistral (its free API tier was removed) / Claude Sonnet 5.5 (highest quality). The choice per role was made by the model tournament in Phase 6a (§9.4, §9.5) |
 
 ---
 
@@ -59,6 +59,37 @@ The user types a one-sentence software request. The system runs it through a **f
 | 11 | — | Benchmark with hidden tests and ablation experiments | Quality is measured, not claimed |
 
 ### 2.1 Change log
+
+**v1.11 → v1.12 (Phase 6a: tournament run and model choice)**
+
+| # | Change | Section |
+|---|---|---|
+| 1 | Human review of the 6 tournament tasks: every hidden test checks behavior the request states; the difficulty mix (2 easy, 2 medium, 2 hard) and the mutants (one realistic bug each) stay as they are; `bench.tasks check` passes | §15.1 |
+| 2 | Tournament rule: a run the candidate itself ends with an error that waiting does not fix (400 "Failed to generate JSON", length limit, invalid output after the repair call) is written as `aborted` and scored (hidden 0, or no mutant score without tests). Before, every `all_models_failed` stopped the tournament and the same command tried the run again, which hid such failures. A 429/5xx/timeout still stops it; a run ended by a pinned partner is tried again (3 tries, then stop). `AllModelsFailed.transient` and `Abort.transient` carry the difference; the summary has an `aborted` column | §9.5 |
+| 3 | Tournament run: Developer and QA, 3 candidates each × 6 tasks × 3 repetitions (108 runs, ~716K tokens). Analyst pinned to Gemini Flash-Lite (`gpt-oss-20b` failed about half of its Spec calls with a 400 in the logs, and a pinned role has no fallback); in the Developer tournament QA is pinned to Gemini as well, so Nemotron is not skipped by the family rule | §9.5 |
+| 4 | Model choice: Developer `gpt-oss-120b` → `deepseek-flash` → Nemotron (the two leaders tied at 100%, the free one goes first, §19); QA Gemini Flash-Lite → `gpt-oss-120b` → Nemotron. The Analyst is unchanged | §9.4, §13, §19 |
+| 5 | Capacity plan for Phase 6b recalculated from the measured tokens per run (~7K instead of the assumed ~20K); options listed, no decision | §15.4 |
+
+**v1.10 → v1.11 (Phase 5b: Diff and Prompts tabs, LLM call log, History page)**
+
+| # | Change | Section |
+|---|---|---|
+| 1 | LLM call log: every agent call (the first answer and the repair call separately) is written to `runs/<run_id>/llm/<seq>-<node>.json` by `llm/calllog.py`, hooked into `agents/base.LLMAgent._ask` (the agents get an optional `CallLog`; `build_deps` passes one). A record holds the node, role, fix rounds before the call, the model that answered, its provider and `structured_method`, the models tried before it (fallbacks), the messages sent, the raw answer (text, tool calls, finish reason), the parsed output, the problems that triggered a repair or the error when no model answered, tokens, the model's latency and the wall time with retries. `RunStore.write_llm_call` numbers the files (lock + exclusive create, so the parallel branches never share a number). Request headers and response metadata are not stored; every API key value and anything shaped like a provider key is replaced with `***` before a record is written. A failed write never stops the run. `RunScope` carries the fix round for the record. `devteam show <run_id> --llm` lists the calls | §10.1, §11 |
+| 2 | The Streamlit app has a page menu (`st.navigation`): `app/main.py` is the entry point (page config, style, menu), the Run page moved to `app/run.py`, the History page is `app/history.py` | §10.2, §12 |
+| 3 | Diff tab: one entry per round, picked from a list that starts at the latest round; the title says who changed what and after which verification result (`Round 1 · QA fix (after: lint failed)`), each changed file as a unified diff (`difflib`, `st.code(..., language="diff")`). The state keeps only the latest code and tests, so the rounds come from the checkpoint history (`Session.snapshots`, `get_state_history`); older runs get the tab too. Developer and QA edit different files, so the author follows from the file (`ui/diffs.py`) | §10.2, §18 |
+| 4 | Prompts tab: one collapsible panel per logged call with the details, the full messages and the raw answer (`ui/prompts.py`); runs from before the log show a short note | §10.2 |
+| 5 | History page: the runs of `RunStore.list_runs` (the same data as `devteam history`) as a table with a status filter; "Open" switches to the Run page with `?run=<run_id>` (`ui/history.py`). `run.json` now also stores `duration_s` (streaming time of the run, without the wait at a paused approval); older runs show the span between the first and last write of `run.json` | §10.2, §11 |
+
+**v1.9 → v1.10 (Phase 5a, Streamlit main page)**
+
+| # | Change | Section |
+|---|---|---|
+| 1 | `app/main.py` (`streamlit run app/main.py`): request field, "Require spec approval" toggle (off = `--yes`), live timeline with one `st.status` block per agent (input/output summary), spec approval screen (Approve / Revise with free text), verification panel (syntax, imports, lint, types, tests ✓/✗, test table with `contested`, truncated error output), result (code viewer, zip via `st.download_button`, tokens/time/models). The entry point is `app/main.py` instead of `app/streamlit_app.py`, so later pages can sit next to it | §10.2, §12 |
+| 2 | The page logic without Streamlit lives in `devteam/ui/`: `flow.py` (start, pause at approval, answer, continue; synchronous, no thread) and `panels.py` (events + state → panel contents). The page only draws, so the logic is tested with fake agents and the page with `streamlit.testing.v1.AppTest` | §10.2, §10.3, §12 |
+| 3 | `Session` additions, all optional (CLI unchanged): `start(..., run_id=...)` so the page knows the id before the stream starts and keeps it in `st.session_state` and in the URL (`?run=`); `on_update(node, values)` gives the raw node updates (spec, code, report) to the live timeline, because events only carry short messages and a step's checkpoint is not written yet when its update arrives; `pending_spec(run_id)` returns the approval payload of a waiting run, so a reloaded page draws the approval screen from the checkpoint | §10.1, §10.2 |
+| 4 | `Session.resume` fix: when every task of a parallel step had written but the step was not committed yet (the stream stopped while their updates were arriving, which is exactly where a Streamlit rerun stops it), `get_state().next` is empty although the run is not finished. `resume` now treats a run as finished only if no tasks are pending either; streaming on applies the pending writes. Replayed steps' `__metadata__` entries are skipped | §10.2 |
+| 5 | Streamlit pinned (`streamlit==1.67.0`, `>=1.67,<2`); `ruff` and a second `mypy --strict` hook cover `app/` | §14, §16 |
+| 6 | Layout revision (still 5a): wide page with a summary strip (status badge, fix rounds, tokens, time, models per role), a live graph (`st.graphviz_chart`, DOT text, `rankdir=LR`) and two columns below it: the step feed (one collapsible block per event with a single state icon, collapsed, the last one open) and the workspace tabs Spec, Code, Tests, Verification, Result (approval at the top of the Spec tab). The graph's nodes and edges come from the compiled graph (`get_graph()`), not from a second list. Nodes write no start event, so `ui/graph_view.py` works out the running node from the last finished node with the graph's routers (`route_after_*`, `routing.evaluate`) and counts how often the loop edges were taken (`fix ×N`, `dispute ×N`, `revise ×N`). The tab list is defined once (`ui/layout.TABS`), so 5b adds Diff and Prompts there. Dark theme in `.streamlit/config.toml` | §10.2, §12 |
 
 **v1.8 → v1.9 (review fixes after the Phase 0 and 3 merge, Phase 6a tasks, Phase 4 CLI)**
 
@@ -676,7 +707,7 @@ This has a practical benefit: free limits apply **per provider and per model**. 
 **Important notes:**
 - Groq **removed** `llama-3.3-70b-versatile` and `llama-3.1-8b-instant` **in August 2026**. Do not use model names from old tutorials.
 - Gemini's free tier shrank considerably in 2026: Pro models were removed entirely, and the newest Flash model's daily limit dropped to 20 requests. "1,500 requests/day" figures on the internet are outdated.
-- Groq's 8K tokens/min limit applies to **input + output** combined. One Developer `fix` call (~4–5K input + 4K `max_tokens`) can fill it on its own, so Groq is a fallback for the Developer, not the primary.
+- Groq's 8K tokens/min limit applies to **input + output** combined. One Developer `fix` call (~4–5K input + 4K `max_tokens`) can fill it on its own. This was the reason Groq started as a Developer fallback; in the tournament (§9.5) a Developer call took ~2.2K tokens and fix rounds were rare, so `gpt-oss-120b` is now the Developer primary, with DeepSeek behind it for the daily 200K tokens.
 - Check model ids against each provider's `/models` list before changing the config; catalogs change without notice (Kimi K2.6 on NIM, Qwen 3.6 on Groq).
 - On the Gemini free tier (and on Mistral's former free tier) **your prompts may be used for model training**. Fine for a course project. If you use the system day to day with your own (private) code, turn the opt-out off on Mistral or use a paid provider for that work.
 
@@ -699,13 +730,15 @@ Assume a single run uses roughly **~14K input + ~6K output tokens** (analysis ~2
 - **Sampling parameters:** Sonnet 5.5 and Haiku 5.5 return a **400 error** if `temperature`/`top_p`/`top_k` are set to non-default values. In addition, from API version `2026-10-21` on these parameters return 400 on **all** Claude models. Therefore every model of the `anthropic` provider is configured with `supports_temperature: false`, and the model factory never sends the parameter.
 - **Forced tool calls:** On Sonnet 5.5, `tool_choice` `any` / `tool` (forcing a specific tool) returns 400. Some structured output methods work by forcing a tool, so the structured output method for Anthropic models is `json_schema` (§9.7, §13). The probe step (§9.5) verifies this as well.
 
-### 9.4 Suggested starting assignment (before the tournament)
+### 9.4 Model assignment per role (tournament of 28 Nov 2026)
 
 | Role | Primary | Fallback 1 | Fallback 2 | Rationale |
 |---|---|---|---|---|
-| Analyst | Groq `openai/gpt-oss-20b` (`json_schema`) | Gemini `gemini-3.5-flash-lite` (`json_schema`) | Groq `openai/gpt-oss-120b` (`function_calling`) | Short, structuring work; speed matters |
-| Developer | DeepSeek `deepseek-flash` (paid, small credit; `json_mode`, `max_tokens` 8000) | Groq `openai/gpt-oss-120b` (`json_schema`) | NIM Nemotron (`json_schema`) | Good code at almost no cost and no tokens/min limit; Groq is a fallback because of its 8K tokens/min |
-| QA | NIM `nvidia/nemotron-3.5-lightning-30b-a3b` (`json_schema`, `max_tokens` 8000) | Gemini Flash-Lite (`json_schema`) | Groq `openai/gpt-oss-120b` (`json_mode`) | A different model family from the Developer |
+| Analyst | Groq `openai/gpt-oss-20b` (`json_schema`) | Gemini `gemini-3.5-flash-lite` (`json_schema`) | Groq `openai/gpt-oss-120b` (`function_calling`) | Starting assignment, not part of the tournament. Short, structuring work; speed matters |
+| Developer | Groq `openai/gpt-oss-120b` (`json_schema`, `max_tokens` 4000) | DeepSeek `deepseek-flash` (paid, small credit; `json_mode`, `max_tokens` 8000) | NIM Nemotron (`json_schema`) | Tournament: `gpt-oss-120b` and `deepseek-flash` both 100% ± 0 on the hidden tests; the free model goes first (§9.3, §19). DeepSeek takes over when Groq's 200K tokens/day is used up (§9.6). Groq's 8K tokens/min was no problem (~2.2K tokens per call) |
+| QA | Gemini Flash-Lite (`json_schema`) | Groq `openai/gpt-oss-120b` (`json_mode`) | NIM `nvidia/nemotron-3.5-lightning-30b-a3b` (`json_schema`, `max_tokens` 8000) | Tournament: Gemini caught the most mutants (91% ± 3) and is the fastest; a different family from the Developer primary |
+
+*Starting assignment (before the tournament):* Developer DeepSeek → `gpt-oss-120b` → Nemotron, QA Nemotron → Gemini → `gpt-oss-120b`.
 
 **Probe result (28 Nov 2026, §9.5; `runs/probe/2026-11-28*.csv`).** The method in brackets is the one the probe verified for that role. Changes against the first assignment:
 - *DeepSeek `deepseek-flash`* runs in thinking mode, which rejects a forced tool call (400 "Thinking mode does not support this tool_choice"); LangChain maps `json_schema` to a tool call for DeepSeek, so both `json_schema` and `function_calling` fail. `json_mode` works for `CodeArtifact` and `TestArtifact`, with the schema added to the system message by the model layer (§9.5).
@@ -727,9 +760,27 @@ Commands `python -m devteam.llm.probe` and `python -m devteam.bench.tournament` 
 3. The same is done for the QA role. For QA, the metric is the rate at which it catches **deliberately buggy reference solutions** (mutation testing). 3 mutants are prepared by hand per task (e.g. an off-by-one boundary, wrong ordering, a missing exception). QA's final `test_solution.py` first runs against `reference.py`; if it fails there the tests are wrong, the run gets no mutant score (counted as 0 in the summary) and is listed under "ref fails". Otherwise each mutant runs in its own clean container; a mutant is caught when at least one test fails or times out. A mutant stopped before any test runs (syntax error, banned import, crash on import) is invalid: it is left out of the score, and `bench.tasks check` reports it.
 4. Results go to `benchmark/results/tournament.csv`, one row per (role, model, task, repetition), written as soon as the run is scored. Calling the same command again skips the rows already in the file, so the tournament can be spread over several days of free quota; a run that ends in `all_models_failed` (quota gone, model down) is not written and stops the tournament. At the end a per-model summary is printed. The winners go into `config.yaml`. This table is the answer to "why did we choose this model?" in the report.
 
-> **Moved to Phase 6a (decision of 28 Nov 2026):** Phase 3c built and tested the tournament code on a small fixture task; the real tournament run and the model choice per role need the 6 benchmark tasks and happen in Phase 6a. Until then the starting assignment of §9.4 stays.
+> **Moved to Phase 6a (decision of 28 Nov 2026):** Phase 3c built and tested the tournament code on a small fixture task; the real tournament run and the model choice per role need the 6 benchmark tasks and happen in Phase 6a.
 
-> **Why 6 × 3?** With 5 tasks × 1 run, a single task is worth 20 points; a "10 point gap" is the noise of half a task. With 18 runs, one run is worth ~5.5 points and the repetitions make the spread measurable. With 4–5 candidates the total is ~90 runs, which fits into 1–2 days of free quota.
+**Failed runs.** A run that the candidate itself ends with an error that waiting does not fix (a 400 such as "Failed to generate JSON", the length limit, invalid output after the repair call) is written as `aborted` and scored like any other run: hidden score 0 for a Developer without code, no mutant score (counted as 0) for a QA run without tests. Trying such a run again until it works would hide how often the model fails. Only an `all_models_failed` caused by 429/5xx/timeouts stops the tournament. A run ended by a pinned partner (no answer or invalid output) says nothing about the candidate; it is tried again, and after 3 tries the tournament stops.
+
+**Result (28 Nov 2026, `benchmark/results/tournament.csv`).** 6 tasks × 3 repetitions per candidate, 108 runs, ~716K tokens, ~0.7 h of run time. Analyst pinned to Gemini Flash-Lite in both tournaments (`gpt-oss-20b` failed about half of its Spec calls with a 400, and a pinned role has no fallback). Developer tournament: QA pinned to Gemini (with Nemotron as QA, the family rule would have skipped the Nemotron Developer). QA tournament: Developer pinned to `deepseek-flash`. "Hidden pass" is the share of tasks whose final code passes every hidden test (mean ± std over the 3 repetitions).
+
+| Role | Model | Runs | Aborted | Hidden pass | Fix rounds | Time / run | Tokens / run | Mutants caught | Ref fails |
+|---|---|---|---|---|---|---|---|---|---|
+| Developer | Groq `gpt-oss-120b` | 18 | 0 | 100% ± 0 | 0.1 | 14 s | 5,208 | — | — |
+| Developer | DeepSeek `deepseek-flash` | 18 | 0 | 100% ± 0 | 0.0 | 11 s | 5,816 | — | — |
+| Developer | NIM Nemotron | 18 | 11 | 39% ± 10 | 0.0 | 32 s | 4,689 | — | — |
+| QA | Gemini Flash-Lite | 18 | 0 | 100% ± 0 | 0.1 | 16 s | 6,407 | 91% ± 3 | 0 |
+| QA | Groq `gpt-oss-120b` | 18 | 0 | 94% ± 10 | 0.1 | 18 s | 8,077 | 85% ± 3 | 0 |
+| QA | NIM Nemotron | 18 | 9 | 100% ± 0 | 0.1 | 53 s | 9,590 | 44% ± 15 | 0 |
+
+- Every Nemotron failure is the length limit (`max_tokens` 4000 as Developer, 8000 as QA): it reasons until the answer no longer fits. It stays last in both chains.
+- The two Developer leaders cannot be told apart on these 6 tasks: no hidden test failed in their 36 runs, and only 5 of the 108 runs needed a fix round. The remaining 14 tasks may separate them.
+- The mutant scores are not at the ceiling: one mutant of 004 was missed in every finished run, one of 002 in most. QA's hidden pass also depends on its tests (one `gpt-oss-120b` QA run led to a fix that fails a hidden test of 006).
+- Two Developer runs in which the pinned Analyst (Gemini) returned an invalid `Spec` for 005 were removed from the file and run again under the rule above. One `gpt-oss-120b` Developer run that failed with a 400 before the rule existed was run again and passed, so that failure is not in the table.
+
+> **Why 6 × 3?** With 5 tasks × 1 run, a single task is worth 20 points; a "10 point gap" is the noise of half a task. With 18 runs, one run is worth ~5.5 points and the repetitions make the spread measurable. With 4–5 candidates the total is ~90 runs, which fits into 1–2 days of free quota (the real run: 108 runs in one day).
 
 ### 9.6 Rate limits and quota management
 - **Client-side limiter (written by us):** For every `provider:model`, two token buckets: requests per minute and tokens per minute (from the config). Before a request, the estimated tokens (`input + max_tokens`) are taken from the bucket and corrected with the real usage when the response arrives. If the quota would run out, the request waits. LangChain's `InMemoryRateLimiter` only limits requests per second, so it is not enough on its own; it can only serve as the RPS layer.
@@ -805,6 +856,10 @@ Live view: one line per event with ✓ (done), ✗ (failed or a verification rou
 - The flow naturally splits into two parts: up to the `interrupt` (Analyst) and from `resume` to the end (production + verification). The only moment the user clicks is the `interrupt`, and by then the stream has already ended. When "Approve" is clicked the script reruns, `Command(resume=...)` is sent with the `thread_id`, and the second stream starts.
 - Refreshing the page does not lose state, because everything is in the SQLite checkpointer (§7). On reload the last state is drawn with `graph.get_state(cfg)`.
 
+**Implementation (Phase 5a):** `app/main.py` drives the run through `devteam.session.Session` (the same as the CLI) with `ask_spec` returning `None`, so the run pauses at the interrupt; the run id is kept in `st.session_state` and in the URL (`?run=<run_id>`, so a reload of the browser tab finds it). Approve / Revise call `Session.resume` with that one answer; if a revision leads to a new spec, the run pauses again for the next click. After every stream the script reruns and draws the run from the checkpoint (`Session.state`, `Session.pending_spec`). Any click while a run streams makes Streamlit stop the script, and with it the stream; the checkpoint keeps the finished steps and the page shows a Continue button (`Session.resume`). The page logic is in `devteam/ui/` without Streamlit. Layout: summary strip, then the live graph (node colors by state; the running node is derived from the last finished node and the state with the graph's routers, since nodes only report when they finish; loop edges carry `fix ×N` counters), then the step feed on the left and the workspace tabs (Spec with the approval, Code, Tests, Verification, Result) on the right. 
+
+**Implementation (Phase 5b):** the app has a page menu (`st.navigation`): `app/main.py` is the entry point, `app/run.py` the Run page, `app/history.py` the History page. Two more workspace tabs: **Diff** shows each round's changes to `solution.py` and the tests against their previous version, with a round selector and titles such as `Round 1 · Developer fix (after: 2 tests failed)`; the rounds are read from the checkpoint history (`Session.snapshots`), since the state keeps only the latest files. **Prompts** shows every LLM call of the run from the call log in `runs/<run_id>/llm/` (§11): model, method, tokens, time, fallbacks, the full messages and the raw answer. The **History** page lists `runs/` like `devteam history`, filters by status and opens a run on the Run page (`?run=<run_id>`). The logic of all three is in `devteam/ui/` (`diffs.py`, `prompts.py`, `history.py`).
+
 ### 10.3 Why Streamlit? (alternatives considered)
 
 | Option | Pros | Cons | Decision |
@@ -827,11 +882,11 @@ Live view: one line per event with ✓ (done), ✗ (failed or a verification rou
 | Run record | `runs/<run_id>/run.json` (request, mode, status, label, attempts, tokens, models, timestamps) | `devteam history` / `show` |
 | Event stream | `runs/<run_id>/events.jsonl` | Replaying the UI, report |
 | Outputs | `runs/<run_id>/output/` (`solution.py`, `test_solution.py`, `test_examples.py`, `SPEC.md`, `report.json`) + `runs/<run_id>/<run_id>.zip` | Download |
-| LLM calls | `runs/<run_id>/llm/*.json` (prompt, response, tokens, time) | Prompt improvement |
+| LLM calls | `runs/<run_id>/llm/<seq>-<node>.json` (messages, raw answer, parsed output or error, model, method, fallbacks, tokens, time; `llm/calllog.py`) | Prompts tab, `devteam show --llm`, prompt improvement |
 | Quota counter | `runs/quota.sqlite` | Daily limit tracking (§9.6) |
 | LangSmith | optional, if `LANGSMITH_API_KEY` is set | Visual tracing |
 
-Secrets (`MISTRAL_API_KEY`, `GROQ_API_KEY`, `NVIDIA_API_KEY`, `GOOGLE_API_KEY`, `DEEPSEEK_API_KEY`, `ANTHROPIC_API_KEY` etc.) live only in the `.env` file, which is in `.gitignore` and never written to logs. Request headers are not recorded when LLM calls are logged.
+Secrets (`MISTRAL_API_KEY`, `GROQ_API_KEY`, `NVIDIA_API_KEY`, `GOOGLE_API_KEY`, `DEEPSEEK_API_KEY`, `ANTHROPIC_API_KEY` etc.) live only in the `.env` file, which is in `.gitignore` and never written to logs. Request headers are not recorded when LLM calls are logged, and every API key value (or anything shaped like a provider key) in a record is replaced with `***` before it is written.
 
 ---
 
@@ -865,6 +920,7 @@ ai-software-dev/
 │   │   ├── rate_limit.py          # per-model request + token buckets
 │   │   ├── quota.py               # daily quota tracking (SQLite)
 │   │   ├── usage.py               # token counter, budget check
+│   │   ├── calllog.py             # every agent call → runs/<run_id>/llm/, keys masked (§11)
 │   │   └── runs.py                # run id → RunContext (budget + families), rebuilt from state
 │   ├── agents/
 │   │   ├── base.py                # shared: load prompt → call → validate → repair
@@ -899,12 +955,22 @@ ai-software-dev/
 │   │   ├── fakes.py
 │   │   └── demo.py
 │   ├── session.py                 # drives a run for any interface: events, spec approval, pause/resume
-│   ├── store.py                   # runs/<run_id>/: run.json, events.jsonl, output/ + zip
+│   ├── store.py                   # runs/<run_id>/: run.json, events.jsonl, llm/, output/ + zip
+│   ├── ui/                        # page logic without Streamlit (Phase 5)
+│   │   ├── flow.py                # start, pause at spec approval, answer, continue
+│   │   ├── graph_view.py          # node states, loop counters, DOT text of the live graph
+│   │   ├── layout.py              # summary strip, step feed, workspace tabs
+│   │   ├── panels.py              # events + state → agent details, verification, result
+│   │   ├── diffs.py               # Diff tab: rounds from the checkpoint history
+│   │   ├── prompts.py             # Prompts tab: LLM call log → panels
+│   │   └── history.py             # History page: run.json files → table rows
 │   ├── policy.py                  # import rule for generated code (shared with the runner)
 │   ├── cli.py                     # `python -m devteam ...` (typer + rich)
 │   └── __main__.py
 ├── app/
-│   └── streamlit_app.py
+│   ├── main.py                    # Streamlit entry point (§10.2): page menu
+│   ├── run.py                     # Run page: only draws, logic in devteam/ui
+│   └── history.py                 # History page
 ├── benchmark/
 │   ├── tasks/                     # format in §15.1 (Phase 6a writes the tasks)
 │   │   ├── 001_top_words/
@@ -945,8 +1011,9 @@ workflow:
   recursion_limit: 30
   token_budget_per_run: 120000     # exceeding it marks the run "aborted" (§9.6); worst case ~102K
 
-# Each role: ordered list = primary + fallbacks (§9.4, §9.7). Starting assignment until the
-# Phase 3 tournament picks the winners. Model ids checked against each provider's /models list.
+# Each role: ordered list = primary + fallbacks (§9.4, §9.7). Developer and QA order from the
+# model tournament (28 Nov 2026, §9.5); the Analyst keeps the starting assignment.
+# Model ids checked against each provider's /models list.
 # A model whose provider has no API key in .env is skipped with a warning.
 # "family": Developer and QA never use the same family in one run (§9.4).
 # structured_method: verified per role with `python -m devteam.llm.probe` (28 Nov 2026, §9.4).
@@ -959,16 +1026,16 @@ models:
     # Mistral (paid since the free API tier was removed; no key, decision pending):
     # - { provider: mistralai, model: "mistral-medium-latest", family: mistral, temperature: 0.2, max_tokens: 2500, structured_method: function_calling }
   developer:
-    - { provider: deepseek,     model: "deepseek-flash",        family: deepseek, temperature: 0.2, fix_temperature: 0.4, max_tokens: 8000, structured_method: json_mode }
     - { provider: groq,         model: "openai/gpt-oss-120b",   family: gpt-oss,  temperature: 0.2, fix_temperature: 0.4, max_tokens: 4000, structured_method: json_schema }
+    - { provider: deepseek,     model: "deepseek-flash",        family: deepseek, temperature: 0.2, fix_temperature: 0.4, max_tokens: 8000, structured_method: json_mode }
     - { provider: nvidia,       model: "nvidia/nemotron-3.5-lightning-30b-a3b", family: nemotron, temperature: 0.2, fix_temperature: 0.4, max_tokens: 4000, structured_method: json_schema }
     # - { provider: mistralai, model: "codestral-latest", family: mistral, temperature: 0.2, fix_temperature: 0.4, max_tokens: 4000, structured_method: function_calling }
     # - { provider: anthropic, model: "claude-sonnet-5-5", family: claude, max_tokens: 4000, structured_method: json_schema }
   qa:
     # Groq qwen3.8-27b: 1000 output tokens/min, too few for QA (§9.4), commented out
-    - { provider: nvidia,       model: "nvidia/nemotron-3.5-lightning-30b-a3b", family: nemotron, temperature: 0.3, max_tokens: 8000, structured_method: json_schema }
     - { provider: google_genai, model: "gemini-3.5-flash-lite", family: gemini,   temperature: 0.3, max_tokens: 4000, structured_method: json_schema }
     - { provider: groq,         model: "openai/gpt-oss-120b",   family: gpt-oss,  temperature: 0.3, max_tokens: 4000, structured_method: json_mode }
+    - { provider: nvidia,       model: "nvidia/nemotron-3.5-lightning-30b-a3b", family: nemotron, temperature: 0.3, max_tokens: 8000, structured_method: json_schema }
     # - { provider: mistralai, model: "mistral-medium-latest", family: mistral, temperature: 0.3, max_tokens: 4000, structured_method: function_calling }
     # - { provider: anthropic, model: "claude-haiku-5-5", family: claude, max_tokens: 4000, structured_method: json_schema }
 
@@ -1109,6 +1176,24 @@ signature: "def roman_to_int(s: str) -> int"   # every parameter and the return 
 
 > **Open (28 Nov 2026):** this plan still rests on Mistral, whose free API tier is gone (§9.2), and Groq's qwen model is limited to 1000 output tokens per minute (§9.4). Without Mistral, the free pool (Groq ~200K tokens/day per model, NIM by requests, Gemini 500 requests/day) cannot carry ~5M tokens in 2–3 days. The plan has to be revised with the Mistral decision: paying for Mistral, a larger DeepSeek top-up, or fewer repetitions/configurations (§16 cut list).
 
+**Measured in the tournament (28 Nov 2026, §9.5).** A full-system run took **~7K tokens** (6.6K over all 108 runs, 7.1K over the passed ones; easy 6.7K, medium 7.1K, hard 7.7K) and ~3 calls, far below the ~20K assumed above. Per call: Analyst ~1.5K, Developer ~2.2K (`gpt-oss-120b`) to ~3.3K (`deepseek-flash`), QA ~1.5K (Gemini) to ~2.7K (`gpt-oss-120b`). Only 5 of 108 runs had a fix round, so harder tasks may cost more.
+
+*Estimate for 6b* (20 tasks × 5 configurations × 3 repetitions, §9.4 assignment): F, F-see and F-noex 180 runs × ~7K ≈ 1.3M; B1 60 runs × ~5K ≈ 0.3M; B0 60 runs × ~2.5K ≈ 0.15M. Total **~1.7M tokens and ~700 requests**, or ~2.5M / ~1,100 with a 50% margin for fix rounds on the new tasks.
+
+| Load | Amount (expected) | Daily limit | Days on that model alone |
+|---|---|---|---|
+| Developer on Groq `gpt-oss-120b` | ~730K tokens (300 runs × ~1.1 calls × 2.2K) | 200K tokens | ~4 |
+| Analyst on Groq `gpt-oss-20b` | ~360K tokens (240 runs × 1.5K) | 200K tokens | ~2 (about half of its calls fall back to Gemini) |
+| QA on Gemini Flash-Lite + Analyst fallback | ~220 + ~120 requests | 500 requests | 1 |
+| DeepSeek (Developer overflow past 90% of Groq's day) | ~0.5M tokens if 6b is done in one day | none (paid) | — |
+
+*Options (no decision yet; the team decides):*
+1. **Current config + the existing DeepSeek credit:** Groq carries ~180K Developer tokens a day, DeepSeek the rest automatically (§9.6). 6b fits in **1–2 days**; DeepSeek cost ~$0.1–0.5 for ~0.5M tokens ($0.14 / $0.28 per 1M, up to $0.30 / $1.20 at peak hours), inside the ~$2 credit. Even all ~2.5M tokens on DeepSeek would be ~$0.5–2.
+2. **DeepSeek top-up ($5):** only as a safety margin for option 1, or to run every role on DeepSeek if the free providers fail during 6b.
+3. **Mistral paid:** not needed for capacity with these numbers; only worth it as an extra model family (a fourth fallback). Its price was not checked here.
+4. **Free pool only (no DeepSeek):** ~4 days, bounded by Groq's 200K tokens/day for the Developer; the Developer's next free fallback (Nemotron) failed 61% of its tournament runs.
+5. **Fewer runs (§16 cut list, §19):** 2 repetitions → 200 runs ≈ 1.1M tokens (~3 days free only, 1 day with DeepSeek); without F-noex → 240 runs ≈ 1.4M tokens.
+
 ### 15.5 Metrics
 - **Success rate on hidden tests** (main metric, mean ± std)
 - Success rate on the system's own tests → the gap between the two is the "self-deception rate"
@@ -1128,11 +1213,11 @@ With AI assistance each phase will probably take less time than estimated. **Exi
 | **0. Setup** | Week 1 (26–29 Nov) | Both | Repo, `pyproject.toml`, `requirements.txt`, `pre-commit`, `.env`, API keys (Mistral, Groq, NVIDIA NIM, Gemini), Docker check | `pip install -r requirements.txt` and `pytest` work; `docker run hello-world` works; a test request to every provider returns |
 | **1. Sandbox** ✅ | Weeks 1–2 | **A** | `sandbox.Dockerfile`, `runner.py`, `DockerSandbox`, report parsing | Hand-written correct code "passes", buggy code returns the right `stage_failed`; all 9 bad programs in §8.5 are harmless |
 | **2. Graph skeleton** ✅ | Weeks 1–2 | **B** | `schemas`, `state`, `routing`, `graph`, example test generator; **fake LLM** (scripted answers) | One test per routing branch; with the fake LLM the scenarios "passed first time", "passed in round 2", "failed after 3 rounds", "dispute accepted", "dispute → contested", "stagnation" run end to end; no money spent |
-| **6a. Benchmark tasks** | Weeks 1–3 (parallel) | **A** | 20 tasks in the §15.1 format (`task.yaml`, `hidden_test.py`, `reference.py`, `mutants/`); first the 6 tournament tasks (2 easy, 2 medium, 2 hard, 3 mutants each), then the **real tournament run and the model choice per role** (moved here from Phase 3), then the other 14 tasks | `python -m devteam.bench.tasks check` passes: every hidden test passes 100% against the reference solution and every mutant fails at least one hidden test; tournament table produced (`benchmark/results/tournament.csv`) and the winners written to `config.yaml` |
+| **6a. Benchmark tasks** | Weeks 1–3 (parallel) | **A** | 20 tasks in the §15.1 format (`task.yaml`, `hidden_test.py`, `reference.py`, `mutants/`); first the 6 tournament tasks (2 easy, 2 medium, 2 hard, 3 mutants each), then the **real tournament run and the model choice per role** (moved here from Phase 3), then the other 14 tasks. *6 tournament tasks, human review, tournament run and model choice done 28 Nov 2026 (§9.5); the other 14 tasks are next* | `python -m devteam.bench.tasks check` passes: every hidden test passes 100% against the reference solution and every mutant fails at least one hidden test; tournament table produced (`benchmark/results/tournament.csv`) and the winners written to `config.yaml` |
 | **3. Real agents** | Weeks 2–3 (≤ 10 Dec) | **B** | Model factory, rate limiter and quota tracking; **model probe + tournament code** (§9.5); prompts; structured output + repair | Probe run and `structured_method` fixed per model; 5 simple tasks run end to end; token usage is logged; tournament code tested on a fixture task. *The real tournament run and the model choice per role moved to Phase 6a (decision of 28 Nov 2026), because they need the 6 benchmark tasks; until then the §9.4 assignment stays* |
 | **4. CLI + persistence** ✅ | Week 3 | **A** | `typer` commands, SQLite checkpoint, spec approval via `interrupt`, output folder and zip | Ready for daily use: `devteam run "..."` does the whole job |
 | **6b. Benchmark run** | Weeks 3–4 (starts 15 Dec at the latest) | **A** | `run_bench.py`, 5 configurations × 3 repetitions | Results table and chart with error bars ready |
-| **5. Streamlit** | Weeks 3–4 | **B** | All panels in §10.2 (synchronous streaming model) | The demo scenario (§18) can be played through the UI without interruption |
+| **5. Streamlit** | Weeks 3–4 | **B** | All panels in §10.2 (synchronous streaming model). *5a (main page: request, approval, timeline, verification, result) and 5b (Diff and Prompts tabs, LLM call log, History page) done 28 Nov 2026* | The demo scenario (§18) can be played through the UI without interruption |
 | **7. Polish** | Week 4 (≤ 22 Dec) | Both | README (setup and architecture), prompt improvements (based on benchmark failures), demo rehearsal, report | Someone following the README on a clean machine gets the system running in 15 minutes |
 
 **Division of work:** A = sandbox, benchmark, CLI (the deterministic, test-heavy side). B = graph, agents, LLM layer, UI. The contract between the two sides is `schemas.py`; it is frozen together at the end of Phase 0.
@@ -1189,11 +1274,11 @@ With AI assistance each phase will probably take less time than estimated. **Exi
 
 | Decision | Default | When it is settled |
 |---|---|---|
-| Model per role | Starting assignment in §9.4 | Phase 6a, based on the model tournament (moved from Phase 3; needs the benchmark tasks) |
+| Model per role | Tournament result in §9.4 (Developer `gpt-oss-120b`, QA Gemini Flash-Lite; Analyst unchanged) | Settled in Phase 6a (tournament of 28 Nov 2026, §9.5) |
 | `structured_method` per model | Probe result in §9.4, §13 | Settled in Phase 3c (probe of 28 Nov 2026); re-run the probe when a model changes |
 | Is `mypy --strict` blocking? | Yes | Phase 3; if it causes needless loops, only `--disallow-untyped-defs` |
 | Is spec approval on by default? | On (turned off with `--yes` in the CLI) | — |
-| Will a paid model be used? | No | Only for the Developer role if the tournament shows a gap of ≥ 10 points on hidden tests with non-overlapping spread ranges (first candidate DeepSeek V4 Flash, then Claude Sonnet 5.5) |
+| Will a paid model be used? | No | Only for the Developer role if the tournament shows a gap of ≥ 10 points on hidden tests with non-overlapping spread ranges (first candidate DeepSeek V4 Flash, then Claude Sonnet 5.5). *Tournament of 28 Nov 2026: DeepSeek V4 Flash and the free `gpt-oss-120b` both 100% ± 0, no gap; DeepSeek stays the first Developer fallback for capacity (§15.4). Claude was not tested (no key)* |
 | Benchmark repetitions | 3 | At the start of Phase 6b, depending on quota (at least 2) |
 | UI | Streamlit, synchronous streaming | Settled (§10.3) |
 

@@ -317,6 +317,12 @@ class AllModelsFailed(RuntimeError):
         self.attempts = attempts
         self.usage: list[Usage] = []  # calls of the agent that succeeded before this one
 
+    @property
+    def transient(self) -> bool:
+        """The chain may answer later: a model hit 429/5xx/timeout, or none was tried."""
+        return (any(a.transient for a in self.attempts)
+                or not any(a.outcome == "failed" for a in self.attempts))
+
 
 # --- factory and chain ---------------------------------------------------------------
 

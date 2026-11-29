@@ -1,0 +1,326 @@
+"""Contents of the page layout (design §10.2): summary strip, step feed, workspace tabs.
+
+The page has a summary strip, the live graph, then two columns: the step feed on the
+left and the workspace tabs on the right. Long texts (spec, code, tests, reports) live
+only in the tabs; the feed keeps one short line per step.
+"""
+
+from __future__ import annotations
+
+import html
+import inspect
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Final, Literal
+
+from devteam.schemas import EXAMPLES_FILE, SOLUTION_FILE, TESTS_FILE, Spec
+from devteam.state import Event, Usage
+from devteam.store import models_by_role, total_tokens
+from devteam.ui.panels import GROUPS, MESSAGE_LIMIT, agent_inputs, agent_summary, truncate
+
+# The workspace tabs, in order. A new tab is one more name here and one more draw
+# function in the page (`TAB_DRAWERS` in app/run.py).
+TABS: Final = ("Spec", "Code", "Tests", "Verification", "Diff", "Prompts", "Result")
+
+Badge = Literal["running", "waiting for approval", "passed", "failed", "contested", "paused"]
+BadgeColor = Literal["blue", "yellow", "green", "red", "orange", "gray"]
+BADGE_COLORS: Final[dict[Badge, BadgeColor]] = {
+    "running": "blue",
+    "waiting for approval": "yellow",
+    "passed": "green",
+    "failed": "red",
+    "contested": "orange",
+    "paused": "gray",
+}
+STEP_LINE_LIMIT: Final = 90
+
+
+def one_line(text: str, limit: int = STEP_LINE_LIMIT) -> str:
+    line = " ".join(text.split())
+    return line if len(line) <= limit else line[: limit - 1] + "…"
+
+
+# --- summary strip -------------------------------------------------------------------
+
+
+def badge(values: Mapping[str, Any], *, phase: str, live: bool) -> Badge:
+    """`phase` is `flow.Phase`; `live` while the run streams in this page."""
+    if live:
+        return "running"
+    if phase == "awaiting_approval":
+        return "waiting for approval"
+    if phase != "finished":
+        return "paused"  # stopped mid-run; Continue resumes it
+    if values.get("status") == "passed":
+        return "contested" if values.get("outcome_reason") == "passed_with_contested" \
+            else "passed"
+    return "failed"  # failed or aborted
+
+
+ROLE_NAMES: Final = {"analyst": "Analyst", "developer": "Developer", "qa": "QA"}
+ARROW: Final = "\N{RIGHTWARDS ARROW}"  # fallback order within a role
+
+
+def format_duration(seconds: float) -> str:
+    """'58.8 s' under a minute, else '1 m 34 s'."""
+    if seconds < 60:
+        return f"{seconds:.1f} s"
+    minutes, secs = divmod(round(seconds), 60)
+    return f"{minutes} m {secs} s"
+
+
+def short_model(model: str) -> str:
+    """`groq:openai/gpt-oss-20b` -> `gpt-oss-20b`: no provider, no vendor path."""
+    return model.split(":", 1)[-1].rsplit("/", 1)[-1]
+
+
+@dataclass(frozen=True)
+class ModelLine:
+    role: str  # "Analyst"
+    models: str  # short names in the order they were used, "a → b" after a fallback
+    full: str  # provider-qualified names, for the tooltip
+
+    @property
+    def label(self) -> str:
+        return f"{self.role} · {self.models}"
+
+
+def model_lines(usage: Sequence[Usage]) -> list[ModelLine]:
+    return [ModelLine(role=ROLE_NAMES.get(role, role.title()),
+                      models=f" {ARROW} ".join(short_model(m) for m in models),
+                      full=f" {ARROW} ".join(models))
+            for role, models in models_by_role(usage).items()]
+
+
+@dataclass(frozen=True)
+class Summary:
+    badge: Badge
+    fix_round: str  # "1/3": fix rounds used of the allowed ones
+    tokens: int
+    duration: str
+    duration_note: str | None  # "LLM time" when only the model time is known
+    models: list[ModelLine]
+
+
+def summary(values: Mapping[str, Any], *, phase: str, live: bool,
+            duration_s: float | None = None) -> Summary:
+    usage = values.get("usage", [])
+    if duration_s:
+        duration, note = format_duration(duration_s), None
+    else:  # e.g. after a reload: only the model time is stored with the run
+        duration, note = format_duration(sum(u["latency_s"] for u in usage)), "LLM time"
+    return Summary(
+        badge=badge(values, phase=phase, live=live),
+        fix_round=f"{values.get('attempt', 0)}/{values.get('max_attempts', 0)}",
+        tokens=total_tokens(usage),
+        duration=duration,
+        duration_note=note,
+        models=model_lines(usage),
+    )
+
+
+def _metric(label: str, value: str, note: str | None = None) -> str:
+    extra = f'<div class="dt-note">{html.escape(note)}</div>' if note else ""
+    return (f'<div class="dt-metric"><div class="dt-label">{html.escape(label)}</div>'
+            f'<div class="dt-value">{html.escape(value)}</div>{extra}</div>')
+
+
+def strip_html(info: Summary) -> str:
+    """Metrics and model lines as wrapping HTML, styled by the page's `dt-` classes.
+
+    st.metric cuts long values in narrow columns; these move to a second row instead.
+    """
+    metrics = (_metric("Round", info.fix_round) + _metric("Tokens", f"{info.tokens:,}")
+               + _metric("Time", info.duration, info.duration_note))
+    models = "".join(
+        f'<div title="{html.escape(m.full)}"><span class="dt-role">{html.escape(m.role)}'
+        f"</span> · {html.escape(m.models)}</div>"
+        for m in info.models) or "<div>No model calls yet</div>"
+    return (f'<div class="dt-strip"><div class="dt-metrics">{metrics}</div>'
+            f'<div class="dt-models">{models}</div></div>')
+
+
+# --- step feed -----------------------------------------------------------------------
+
+
+StepState = Literal["done", "failed", "info"]
+# The only icon of a step; the page draws it as the expander icon.
+STEP_ICONS: Final[dict[StepState, str]] = {
+    "done": ":material/check_circle:",
+    "failed": ":material/cancel:",
+    "info": ":material/info:",
+}
+_STOPPED = re.compile(r"verification stopped at the '([^']+)' stage")
+
+
+@dataclass
+class Step:
+    node: str
+    agent: str
+    state: StepState
+    line: str  # one line, shortened
+    time: str  # HH:MM:SS
+    details: list[str] = field(default_factory=list)
+
+    @property
+    def failed(self) -> bool:
+        return self.state == "failed"
+
+    @property
+    def icon(self) -> str:
+        return STEP_ICONS[self.state]
+
+    @property
+    def label(self) -> str:
+        return f"{self.agent} · {self.line} · {self.time}"
+
+
+def step_state(ev: Event | Mapping[str, Any]) -> StepState:
+    if ev["kind"] == "error" or (ev.get("data") or {}).get("stage_failed"):
+        return "failed"  # an error, or a verification round that failed
+    return "info" if ev["kind"] == "info" else "done"
+
+
+def step_message(ev: Event | Mapping[str, Any], agent: str) -> str:
+    """The event message without the agent name the label already shows.
+
+    "Verification: lint - verification stopped at the 'lint' stage" becomes
+    "lint failed, stopped at 'lint'"; "Developer wrote the first draft" becomes
+    "wrote the first draft".
+    """
+    message = str(ev.get("message", ""))
+    for prefix in (f"{agent}: ", f"{agent} "):
+        if message.startswith(prefix):
+            message = message[len(prefix):]
+            break
+    if ev["node"] == "verify" and " - " in message:
+        stage, label = message.split(" - ", 1)
+        label = _STOPPED.sub(r"stopped at '\1'", label)
+        failed = (ev.get("data") or {}).get("stage_failed")
+        message = f"{stage} failed, {label}" if failed else f"{stage}, {label}"
+    return message
+
+
+def steps(events: Sequence[Event | Mapping[str, Any]], values: Mapping[str, Any]) -> list[Step]:
+    """One step per event in time order; an agent's inputs and output go on its latest step.
+
+    The state lists the events of parallel branches in merge order, not time order.
+    """
+    result: list[Step] = []
+    latest: dict[str, Step] = {}
+    for ev in sorted(events, key=lambda e: float(e["ts"])):
+        node = str(ev["node"])
+        key, agent = GROUPS.get(node, (node, node))
+        message = step_message(ev, agent)
+        step = Step(node=node, agent=agent, state=step_state(ev), line=one_line(message),
+                    time=datetime.fromtimestamp(float(ev["ts"])).strftime("%H:%M:%S"))
+        if step.line != message:
+            step.details.append(truncate(message, MESSAGE_LIMIT))
+        result.append(step)
+        latest[key] = step
+    for key, step in latest.items():
+        step.details += agent_inputs(key, values) + agent_summary(key, values)
+    return result
+
+
+# --- workspace tabs ------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SpecSection:
+    title: str
+    kind: Literal["code", "text", "table", "bullets"]
+    body: Any  # str, or a list of rows / bullets
+
+
+def spec_sections(spec: Spec) -> list[SpecSection]:
+    """Spec tab content; empty parts are left out."""
+    sections = [SpecSection("Signature", "code", spec.signature)]
+    if description := docstring_description(spec.docstring):
+        sections.append(SpecSection("Description", "text", description))
+    if spec.params:
+        sections.append(SpecSection("Parameters", "table", param_rows(spec)))
+    else:
+        sections.append(SpecSection("Parameters", "text", "No parameters"))
+    sections.append(SpecSection("Returns", "text", spec.returns))
+    if spec.examples:
+        sections.append(SpecSection("Examples", "table", example_rows(spec)))
+    if spec.edge_cases:
+        sections.append(SpecSection("Edge cases", "table", edge_case_rows(spec)))
+    if spec.assumptions:
+        sections.append(SpecSection("Assumptions", "bullets", list(spec.assumptions)))
+    return sections
+
+
+# Docstring section headers; what follows them repeats the spec's own sections.
+_SECTIONS: Final = frozenset({
+    "args", "arguments", "parameters", "params", "other parameters", "keyword args",
+    "keyword arguments", "returns", "return", "yields", "raises", "examples", "example",
+    "notes", "note", "attributes", "see also", "references", "warnings",
+})
+_UNDERLINE = re.compile(r"^\s*(-{3,}|={3,})\s*$")
+_FIELD_PREFIXES: Final = (":param", ":type", ":return", ":rtype", ":raise", ">>>")
+_QUOTES: Final = ('"""', "'''")
+
+
+def _unquote(text: str) -> str:
+    text = text.strip()
+    body = text.lstrip("rRuU")  # r"""...""" as the analyst sometimes writes it
+    for quote in _QUOTES:
+        if body.startswith(quote):
+            body = body[len(quote):]
+            return body[:-len(quote)] if body.endswith(quote) else body
+    return text
+
+
+def docstring_description(docstring: str) -> str:
+    """Summary and description paragraphs of a docstring: no quotes, and none of the
+    Parameters / Returns / Raises / Examples sections (numpydoc, Google or reST)."""
+    lines = inspect.cleandoc(_unquote(docstring)).splitlines()
+    kept: list[str] = []
+    for i, line in enumerate(lines):
+        text = line.strip()
+        following = lines[i + 1] if i + 1 < len(lines) else ""
+        if text and not _UNDERLINE.match(line) and _UNDERLINE.match(following):
+            break  # numpydoc header: "Parameters" over "----------"
+        if text.endswith(":") and text[:-1].strip().lower() in _SECTIONS:
+            break  # Google header: "Args:"
+        if text.startswith(_FIELD_PREFIXES):
+            break  # reST fields or a doctest
+        if not _UNDERLINE.match(line):
+            kept.append(line)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
+
+
+def param_rows(spec: Spec) -> list[dict[str, str]]:
+    return [{"Parameter": p.name, "Type": p.type,
+             "Description": p.description + (f" ({p.constraints})" if p.constraints else "")}
+            for p in spec.params]
+
+
+def example_rows(spec: Spec) -> list[dict[str, str]]:
+    return [{"Call": ex.call,
+             "Result": f"raises {ex.raises}" if ex.raises else str(ex.expected),
+             "Note": ex.note or ""}
+            for ex in spec.examples]
+
+
+def edge_case_rows(spec: Spec) -> list[dict[str, str]]:
+    return [{"Edge case": e.description, "Expected behavior": e.expected_behavior}
+            for e in spec.edge_cases]
+
+
+def shown_spec(values: Mapping[str, Any], pending: Mapping[str, Any] | None) -> Spec | None:
+    """The spec waiting for approval, else the run's spec."""
+    data = pending["spec"] if pending is not None else values.get("spec")
+    return Spec.model_validate(data) if data else None
+
+
+def workspace_files(values: Mapping[str, Any]) -> dict[str, str]:
+    """Files of the Code and Tests tabs: the returned attempt once finished, else the latest."""
+    source = values.get("final") or values
+    files = {SOLUTION_FILE: source.get("code") or "", TESTS_FILE: source.get("tests") or "",
+             EXAMPLES_FILE: source.get("example_tests") or ""}
+    return {name: text for name, text in files.items() if text}

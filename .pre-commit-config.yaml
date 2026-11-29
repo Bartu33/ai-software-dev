@@ -6,13 +6,19 @@ repos:
     hooks:
       - id: ruff
         name: ruff check
-        entry: python -m ruff check src tests
+        entry: python -m ruff check src tests app
         language: system
         types: [python]
         pass_filenames: false
       - id: mypy
         name: mypy --strict
         entry: python -m mypy
+        language: system
+        types: [python]
+        pass_filenames: false
+      - id: mypy-app
+        name: mypy --strict (Streamlit page)
+        entry: python -m mypy app
         language: system
         types: [python]
         pass_filenames: false

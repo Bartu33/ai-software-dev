@@ -6,6 +6,11 @@ The interface (CLI now, Streamlit in Phase 5) only supplies two callbacks:
 - `ask_spec(payload)`: called at the spec approval interrupt; returns
   `{"approved": True}`, `{"approved": False, "feedback": "..."}`, or `None` to pause.
 
+`on_update(node, values)` is optional: it receives each node's raw state update (spec,
+code, report ...) before that node's events, for interfaces that show more than the
+event messages while the run streams (the Streamlit timeline). The checkpoint of a step
+is not reliably written yet when its update arrives, so it cannot be read instead.
+
 A paused or interrupted run can be resumed later by its id: the graph state lives in the
 SQLite checkpointer, the run's files in `RunStore`.
 """
@@ -28,6 +33,7 @@ from devteam.store import RunStore, models_by_role, total_tokens
 
 SpecAnswer = dict[str, Any] | None
 OnEvent = Callable[[Event], None]
+OnUpdate = Callable[[str, dict[str, Any]], None]
 AskSpec = Callable[[dict[str, Any]], SpecAnswer]
 Outcome = Literal["finished", "paused"]
 
@@ -59,36 +65,57 @@ class Session:
         on_event: OnEvent,
         ask_spec: AskSpec,
         forced_signature: str | None = None,
+        on_update: OnUpdate | None = None,
+        run_id: str | None = None,
     ) -> RunResult:
-        state = initial_state(request, settings=self.settings, mode=mode,
+        """`run_id` lets an interface know the id before the run streams (default: new)."""
+        state = initial_state(request, settings=self.settings, mode=mode, run_id=run_id,
                               forced_signature=forced_signature)
         run_id = state["run_id"]
         self.store.save_meta(run_id, request=request, mode=mode, status="running")
-        return self._drive(run_id, state, on_event, ask_spec)
+        return self._drive(run_id, state, on_event, ask_spec, on_update)
 
-    def resume(self, run_id: str, *, on_event: OnEvent, ask_spec: AskSpec) -> RunResult:
+    def resume(self, run_id: str, *, on_event: OnEvent, ask_spec: AskSpec,
+               on_update: OnUpdate | None = None) -> RunResult:
         """Continue a paused or interrupted run; a finished run is returned as it is."""
         snapshot = self.graph.get_state(run_config(run_id, self.settings))
         if not snapshot.values:
             raise KeyError(f"no checkpoint for run {run_id!r}")
-        if not snapshot.next:
+        # `next` is also empty when every task of a parallel step had written but the step
+        # was not committed yet (stopped while its updates were streaming); the pending
+        # tasks are still listed then, and streaming on applies their writes.
+        if not snapshot.next and not snapshot.tasks:
             return RunResult(run_id, "finished", dict(snapshot.values),
                              self._existing_output(run_id))
         if snapshot.interrupts:  # stopped at spec approval: ask again
             answer = ask_spec(snapshot.interrupts[0].value)
             if answer is None:
                 return RunResult(run_id, "paused", dict(snapshot.values))
-            return self._drive(run_id, Command(resume=answer), on_event, ask_spec)
+            return self._drive(run_id, Command(resume=answer), on_event, ask_spec, on_update)
         self.store.save_meta(run_id, status="running")
-        return self._drive(run_id, None, on_event, ask_spec)  # interrupted mid-run
+        return self._drive(run_id, None, on_event, ask_spec, on_update)  # interrupted mid-run
 
     def state(self, run_id: str) -> dict[str, Any]:
         return dict(self.graph.get_state(run_config(run_id, self.settings)).values)
 
+    def snapshots(self, run_id: str) -> list[dict[str, Any]]:
+        """The run's state after every step, oldest first (the attempt diffs need the code
+        and tests of each round; the state only keeps the latest)."""
+        history = self.graph.get_state_history(run_config(run_id, self.settings))
+        return [dict(s.values) for s in reversed(list(history)) if s.values]
+
+    def pending_spec(self, run_id: str) -> dict[str, Any] | None:
+        """The spec approval payload if the run is waiting for an answer, else None."""
+        snapshot = self.graph.get_state(run_config(run_id, self.settings))
+        if snapshot.next and snapshot.interrupts:
+            payload: dict[str, Any] = snapshot.interrupts[0].value
+            return payload
+        return None
+
     # -----------------------------------------------------------------------------------
 
     def _drive(self, run_id: str, first_input: Any, on_event: OnEvent,
-               ask_spec: AskSpec) -> RunResult:
+               ask_spec: AskSpec, on_update: OnUpdate | None = None) -> RunResult:
         cfg = run_config(run_id, self.settings)
         start = time.monotonic()
         graph_input = first_input
@@ -99,7 +126,10 @@ class Session:
                     for node, values in update.items():
                         if node == "__interrupt__":
                             pending = values[0].value
+                        if node.startswith("__"):  # also "__metadata__" of replayed steps
                             continue
+                        if on_update is not None:
+                            on_update(node, dict(values or {}))
                         for event in (values or {}).get("events", []):
                             self.store.append_event(run_id, event)
                             on_event(event)
@@ -107,14 +137,16 @@ class Session:
                     break
                 answer = ask_spec(pending)
                 if answer is None:
-                    self.store.save_meta(run_id, status="waiting_for_approval")
-                    return RunResult(run_id, "paused", self.state(run_id),
-                                     duration_s=time.monotonic() - start)
+                    elapsed = time.monotonic() - start
+                    self.store.save_meta(run_id, status="waiting_for_approval",
+                                         duration_s=self._duration(run_id, elapsed))
+                    return RunResult(run_id, "paused", self.state(run_id), duration_s=elapsed)
                 graph_input = Command(resume=answer)
         except KeyboardInterrupt:
             self.store.save_meta(run_id, status="interrupted")
             raise
 
+        elapsed = time.monotonic() - start
         values = self.state(run_id)
         output = self.store.write_output(run_id, values)
         usage = values.get("usage", [])
@@ -127,8 +159,15 @@ class Session:
             attempts=values.get("attempt", 0),
             tokens=total_tokens(usage),
             models=models_by_role(usage),
+            duration_s=self._duration(run_id, elapsed),
         )
-        return RunResult(run_id, "finished", values, output, time.monotonic() - start)
+        return RunResult(run_id, "finished", values, output, elapsed)
+
+    def _duration(self, run_id: str, elapsed: float) -> float:
+        """Time of the run so far: earlier parts (before a pause) plus this one. The time a
+        paused run waits for its spec approval (the page) is not counted."""
+        meta = self.store.load_meta(run_id) or {}
+        return round(float(meta.get("duration_s") or 0.0) + elapsed, 1)
 
     def _existing_output(self, run_id: str) -> Path | None:
         out = self.store.output_dir(run_id)

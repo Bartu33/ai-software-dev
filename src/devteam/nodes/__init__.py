@@ -32,7 +32,7 @@ class Node(Protocol):
 @contextmanager
 def agent_scope(state: DevState) -> Iterator[RunScope]:
     """Agent calls inside the block share the run's budget and families (`llm/runs.py`)."""
-    with run_scope(state["run_id"], state.get("usage", [])) as scope:
+    with run_scope(state["run_id"], state.get("usage", []), state.get("attempt", 0)) as scope:
         yield scope
 
 
@@ -47,6 +47,8 @@ def abort_reason(exc: AbortError) -> str:
 def aborted(node: str, exc: AbortError) -> NodeUpdate:
     """State update of a node whose agent call ended the run."""
     abort = Abort(node=node, reason=abort_reason(exc), message=str(exc))
+    if isinstance(exc, AllModelsFailed):
+        abort["transient"] = exc.transient
     return {
         "aborts": [abort],
         "events": [event(node, "error", f"Run aborted: {exc}", {"reason": abort["reason"]})],

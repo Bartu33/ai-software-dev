@@ -15,6 +15,7 @@ from __future__ import annotations
 import ast
 import json
 import logging
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import cache
@@ -25,8 +26,9 @@ from typing import Any, ClassVar
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from pydantic import BaseModel, ValidationError
 
-from devteam.llm.factory import AllModelsFailed, ModelFactory
-from devteam.llm.runs import RunRegistry
+from devteam.llm.calllog import CallInfo, CallKind, CallLog
+from devteam.llm.factory import AllModelsFailed, ChainResult, ModelFactory
+from devteam.llm.runs import RunRegistry, current_scope
 from devteam.llm.usage import BudgetExceeded
 from devteam.ports import AgentResult
 from devteam.schemas import Spec
@@ -126,9 +128,18 @@ def repair_message(previous: str, problems: str) -> HumanMessage:
 class LLMAgent:
     role: ClassVar[Role]
 
-    def __init__(self, factory: ModelFactory, runs: RunRegistry) -> None:
+    def __init__(self, factory: ModelFactory, runs: RunRegistry,
+                 calls: CallLog | None = None) -> None:
+        """`calls` writes every call to `runs/<run_id>/llm/` (none in most tests)."""
         self.factory = factory
         self.runs = runs
+        self.calls = calls
+
+    def node_name(self, fix_mode: bool) -> str:
+        """The graph node the call belongs to, for the call log."""
+        if self.role == "analyst":
+            return "analyst"
+        return f"{self.role}_{'fix' if fix_mode else 'write'}"
 
     @property
     def policy(self) -> PolicySettings:
@@ -144,24 +155,45 @@ class LLMAgent:
     ) -> AgentResult[T]:
         chain = self.factory.structured(self.role, schema, self.runs.current(), fix_mode=fix_mode)
         usage: list[Usage] = []
+
+        def call(kind: CallKind, sent: list[BaseMessage]) -> tuple[ChainResult, T | None, str]:
+            start = time.monotonic()
+            try:
+                result = chain.invoke(sent)
+            except Exception as exc:  # no model answered, or the budget ran out
+                self._log(kind, sent, schema, fix_mode, time.monotonic() - start, error=exc)
+                raise
+            usage.append(result.usage)
+            output, problems = self._validate(schema, result.value, check)
+            self._log(kind, sent, schema, fix_mode, time.monotonic() - start, result=result,
+                      problems=problems)
+            return result, output, problems
+
         try:
-            first = chain.invoke(list(messages))
-            usage.append(first.usage)
-            output, problems = self._validate(schema, first.value, check)
+            first, output, problems = call("first", list(messages))
             if output is not None:
                 return AgentResult(output, usage)
 
             log.info("%s: answer rejected, sending one repair call: %s", self.role, problems)
             repair = [*messages, repair_message(answer_text(first.value), problems)]
-            second = chain.invoke(repair)
-            usage.append(second.usage)
-            output, problems = self._validate(schema, second.value, check)
+            _, output, problems = call("repair", repair)
             if output is not None:
                 return AgentResult(output, usage)
         except (BudgetExceeded, AllModelsFailed) as exc:
             exc.usage[:0] = usage  # keep the calls that succeeded before the failure
             raise
         raise AgentOutputError(self.role, problems, usage)
+
+    def _log(self, kind: CallKind, sent: Sequence[BaseMessage], schema: type[BaseModel],
+             fix_mode: bool, duration_s: float, *, result: ChainResult | None = None,
+             problems: str = "", error: BaseException | None = None) -> None:
+        if self.calls is None:
+            return
+        scope = current_scope()
+        info = CallInfo(run_id=scope.run_id, node=self.node_name(fix_mode), role=self.role,
+                        call=kind, attempt=scope.attempt, schema=schema.__name__,
+                        messages=sent, duration_s=duration_s)
+        self.calls.record(info, result=result, problems=problems, error=error)
 
     @staticmethod
     def _validate[T: BaseModel](
