@@ -1,0 +1,5 @@
+request: "a function that removes duplicate values from a list of integers, keeping only the first occurrence of each value and the original order of the items that remain"
+difficulty: easy
+category: collections
+function_name: dedupe
+signature: "def dedupe(items: list[int]) -> list[int]"

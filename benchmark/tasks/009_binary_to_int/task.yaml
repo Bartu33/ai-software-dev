@@ -1,0 +1,5 @@
+request: "a function that converts a string of binary digits, such as \"1011\", to its integer value and raises ValueError if the string is empty or contains any character other than 0 and 1"
+difficulty: easy
+category: parsing
+function_name: binary_to_int
+signature: "def binary_to_int(s: str) -> int"
