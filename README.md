@@ -13,10 +13,11 @@ Design document: [`docs/ai-software-dev.md`](docs/ai-software-dev.md)
 | **1. Sandbox (Docker)** | **Done** |
 | **2. Graph skeleton (fake LLM)** | **Done** |
 | 3. Real agents | 3a LLM layer, 3b agents, prompts and run aborts, 3c probe, 5 tasks end to end and tournament code done. The real tournament run and the model choice moved to 6a (it needs the benchmark tasks) |
-| 6a. Benchmark tasks | In progress: the 6 tournament tasks (2 easy, 2 medium, 2 hard, 3 mutants each) are reviewed and pass `bench.tasks check`. Tournament run (108 runs, `benchmark/results/tournament.csv`): Developer `gpt-oss-120b` (tied with `deepseek-flash` at 100% on the hidden tests), QA Gemini Flash-Lite (91% of the mutants caught); winners in `config.yaml` (design §9.4, §9.5). The other 14 tasks are next |
+| 6a. Benchmark tasks | In progress: the 6 tournament tasks (2 easy, 2 medium, 2 hard, 3 mutants each) are reviewed and pass `bench.tasks check`. Tournament run (108 runs, `benchmark/results/tournament.csv`): Developer `gpt-oss-120b` (tied with `deepseek-flash` at 100% on the hidden tests), QA Gemini Flash-Lite (91% of the mutants caught); winners in `config.yaml` (design §9.4, §9.5). All 20 tasks written (7 easy, 8 medium, 5 hard; 3 mutants each) and pass `bench.tasks check`; tasks 010–020 still need the human review of their hidden tests (design §15.1) |
 | **4. CLI + persistence** | **Done** (`python -m devteam run / resume / history / show / sandbox / models / bench`) |
 | 5. Streamlit | Done: `streamlit run app/main.py`. 5a: summary strip, live graph, step feed, workspace tabs for spec approval, code, tests, verification and result with zip. 5b: Diff tab (changes per round), Prompts tab (full prompt and answer of every LLM call, logged under `runs/<run_id>/llm/`), History page |
-| 6b, 7 | Not started |
+| 6b. Benchmark run | In progress: `python -m devteam bench run` (resumable, `benchmark/results/bench.csv`, summary with mean ± std and self-deception) with configurations F (full system), B0 (single LLM call), B1 (single agent with tests and fix loop) and F-noex (F without example tests). F-see is next |
+| 7 | Not started |
 
 ## Setup
 
@@ -86,6 +87,8 @@ python -m devteam sandbox build | check
 python -m devteam models ping | check | probe
 python -m devteam bench tasks check
 python -m devteam bench tournament --role developer --models deepseek:deepseek-flash --reps 3
+python -m devteam bench run --configs B0 B1 F F-noex --reps 3   # benchmark run (design §15.2)
+python -m devteam bench run --summary                # summary of the rows already written
 ```
 
 `run` shows every step as it happens. With spec approval (the default) it stops after the
@@ -160,6 +163,7 @@ python -m devteam.agents.smoke "a function that returns the n-th Fibonacci numbe
 python -m devteam.llm.probe        # structured output method per model x schema (real quota)
 python -m devteam.bench.tasks check                       # check the benchmark tasks (Docker)
 python -m devteam.bench.tournament --role developer --models deepseek:deepseek-flash --reps 3
+python -m devteam.bench.run --configs F --tasks 001 002 --reps 1
 ```
 
 `devteam.agents.smoke` is the older developer command for one run without spec approval and
@@ -179,6 +183,29 @@ scores the final code against the hidden tests (QA: also against the mutants). R
 429/5xx/timeouts; a run the candidate itself fails, e.g. with a 400 or the length limit, is
 written as `aborted` and scored). The task
 format is in design §15.1; `--tasks-dir` points at another task folder.
+
+`devteam.bench.run` is the Phase 6b benchmark: every configuration of design §15.2 runs every
+task `--reps` times (default 3), with every role's full fallback chain and in benchmark mode
+(the task's signature forced on the Analyst, no spec approval). The final code is scored
+against the hidden tests and one row per run goes to `benchmark/results/bench.csv`; the same
+command continues where it stopped (it stops on 429/5xx/timeouts; any other abort is written
+as `aborted` and scored). It runs repetition by repetition, so a stop leaves every
+configuration with the same tasks done. The summary gives per configuration the share of
+tasks passing every hidden test (mean ± std over the repetitions), the share of hidden tests
+passed, how often the system reported a pass, and the self-deception rate (reported passes
+that fail a hidden test, §15.5). Options: `--configs`, `--tasks`, `--reps`, `--out`,
+`--summary`. Implemented so far: `F`, the full system, and `B0`, the baseline: one call to
+the Developer role's chain with only the request and the signature (no spec, no tests, no
+fix loop; `agents/baseline.py`, prompt `prompts/baseline_write.md`). B0 never tests its
+code, so its "own pass" and self-deception columns show `-`. `B1` is a single agent on the
+same chain that writes the code and its tests from the request and the signature, gets them
+verified with the same stages as F (syntax, lint, `mypy --strict`, pytest) and fixes either
+file from the full report, for at most `max_attempts` rounds with the same stagnation stop
+and best-attempt rule (`agents/solo.py`, prompts `solo_write.md` and `solo_fix.md`; no spec,
+no example tests, no second agent). The runner still expects `test_examples.py`, so B1 sends
+a one-test placeholder that is left out of every count. `F-noex` is F with
+`workflow.example_tests: false` (default `true` in `config.yaml`): the spec keeps its
+examples, but they are not run as `test_examples.py`; the same placeholder takes its place.
 
 The sandbox image is `devteam-sandbox:2`. It is labeled with a hash of the Dockerfile and
 `runner.py`; whenever either changes, `check` (and every run) reports the image as out of
@@ -211,5 +238,5 @@ date. Rebuild it with `python -m devteam.execution.sandbox build`.
 | `llm/runs.py` | Finds the run's context (token budget, Developer/QA families) by run id; rebuilds it from the state after a restart |
 | `agents/` | Analyst, Developer and QA on top of the model factory: prompt, structured output, checks, one repair call (`base.py`); `wiring.py` builds the real `Deps`; `smoke.py` is the developer smoke run |
 | `prompts/` | The agents' prompts (English, `string.Template` variables), loaded as package data |
-| `bench/` | Benchmark task format and loader (`tasks.py`), hidden-test and mutant scoring (`scoring.py`), model tournament (`tournament.py`) |
+| `bench/` | Benchmark task format and loader (`tasks.py`), hidden-test and mutant scoring (`scoring.py`), model tournament (`tournament.py`), benchmark run over the configurations (`run.py`) |
 | `testing/` | Scripted fake agents and sandbox, demo |

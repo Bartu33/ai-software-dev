@@ -6,6 +6,7 @@ workflow:
   max_disputes_per_test: 2         # once reached, the test becomes "contested" (§5.3)
   require_spec_approval: true
   stagnation_detection: true
+  example_tests: true              # run the spec's examples as test_examples.py (§5.1); off only for the F-noex benchmark
   recursion_limit: 30
   # Exceeding it marks the run "aborted" (§9.6). Worst case with the max_tokens below:
   # analyst ~4K + developer_write ~10K + qa_write ~10K + 3 rounds x (developer_fix ~13K +

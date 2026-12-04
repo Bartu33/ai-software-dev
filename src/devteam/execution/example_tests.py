@@ -12,6 +12,15 @@ from devteam.schemas import MODULE_NAME, Spec
 
 HEADER = "# auto-generated - do not edit\n"
 
+# test_examples.py when there are no example tests (`workflow.example_tests: false`, and the
+# benchmark's B1). The runner's full mode needs at least one test in the file; this one
+# always passes, so it never routes work to an agent or changes a pass into a failure.
+PLACEHOLDER = (
+    '"""Placeholder: no example tests in this run."""\n\n\n'
+    "def test_no_example_tests() -> None:\n"
+    "    assert True\n"
+)
+
 # A non-builtin exception name in `raises` (e.g. a custom class) is imported
 # from the solution module.
 _BUILTIN_EXCEPTIONS = {

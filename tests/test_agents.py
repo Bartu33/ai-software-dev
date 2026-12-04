@@ -47,7 +47,8 @@ def _analyze(team: Team, **kwargs: object) -> object:
 
 
 @pytest.mark.parametrize(
-    "name", ["analyst", "developer_write", "developer_fix", "qa_write", "qa_fix"]
+    "name", ["analyst", "developer_write", "developer_fix", "qa_write", "qa_fix",
+             "baseline_write", "solo_write", "solo_fix"]
 )
 def test_every_prompt_loads_as_package_data(name: str) -> None:
     prompt = load_prompt(name)

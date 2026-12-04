@@ -1,0 +1,5 @@
+request: "a function that summarizes a list of non-negative integers, given in any order and possibly with duplicates, as a string of comma-separated ranges in increasing order, where a run of two or more consecutive numbers is written as start-end (so [5, 1, 2, 3, 3, 7, 8] gives \"1-3,5,7-8\"), a number on its own is written alone, and an empty list gives the empty string"
+difficulty: medium
+category: collections
+function_name: summarize_ranges
+signature: "def summarize_ranges(numbers: list[int]) -> str"

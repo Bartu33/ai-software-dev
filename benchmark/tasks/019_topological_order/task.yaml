@@ -1,0 +1,5 @@
+request: "a function that orders tasks so that every task comes after all the tasks it depends on, given a dict that maps each task name to the list of task names it depends on (a task that only appears as a dependency has no dependencies of its own and is part of the result), where among the tasks that are ready at each step the alphabetically smallest one comes next, and dependencies that form a cycle, including a task that depends on itself, raise ValueError"
+difficulty: hard
+category: graphs
+function_name: topological_order
+signature: "def topological_order(dependencies: dict[str, list[str]]) -> list[str]"
