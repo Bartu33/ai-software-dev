@@ -1,0 +1,5 @@
+request: "a function that compresses a string with run-length encoding, writing every run of the same character as that character followed by the length of the run (so \"aaabcc\" becomes \"a3b1c2\"), where only consecutive equal characters form a run, upper and lower case are different characters, and the empty string gives the empty string"
+difficulty: easy
+category: strings
+function_name: run_length_encode
+signature: "def run_length_encode(text: str) -> str"

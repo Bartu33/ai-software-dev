@@ -22,6 +22,9 @@ class WorkflowSettings(BaseModel):
     stagnation_detection: bool = True
     recursion_limit: int = Field(default=30, ge=10)
     token_budget_per_run: int = Field(default=120_000, ge=1)
+    # Run the spec's examples as test_examples.py (§5.1). Off only for the benchmark's F-noex
+    # configuration (§15.2): a one-test placeholder takes the file's place.
+    example_tests: bool = True
 
 
 class SandboxSettings(BaseModel):

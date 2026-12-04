@@ -1,0 +1,5 @@
+request: "a function that finds the free time slots of a day, given busy intervals as (start, end) pairs of minutes in any order and possibly overlapping, the day's bounds day_start and day_end, and a minimum length; a busy interval covers the minutes from start up to but not including end, so intervals that touch leave no gap; parts of busy intervals outside the day are ignored; it returns the free (start, end) intervals inside the day that are at least min_length minutes long, sorted by start, and raises ValueError if a busy interval's end is not after its start or day_end is not after day_start"
+difficulty: hard
+category: scheduling
+function_name: free_slots
+signature: "def free_slots(busy: list[tuple[int, int]], day_start: int, day_end: int, min_length: int) -> list[tuple[int, int]]"

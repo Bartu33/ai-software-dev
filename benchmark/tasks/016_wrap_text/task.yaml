@@ -1,0 +1,5 @@
+request: "a function that wraps a text into lines of at most width characters, where the words are the parts of the text between whitespace, each line holds as many of the next words as fit with exactly one space between them, a new line starts only when the next word does not fit, a word longer than width goes alone on its own line without being broken, a text without words gives an empty list, and a width less than 1 raises ValueError"
+difficulty: medium
+category: strings
+function_name: wrap_text
+signature: "def wrap_text(text: str, width: int) -> list[str]"

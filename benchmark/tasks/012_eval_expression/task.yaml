@@ -1,0 +1,5 @@
+request: "a function that evaluates an arithmetic expression given as a string of non-negative integers, the operators +, - and *, parentheses and spaces, where * binds tighter than + and -, operators of the same precedence are applied from left to right, and a malformed expression such as an empty string, unbalanced parentheses, a missing operand or an unknown character raises ValueError"
+difficulty: medium
+category: parsing
+function_name: evaluate
+signature: "def evaluate(expression: str) -> int"

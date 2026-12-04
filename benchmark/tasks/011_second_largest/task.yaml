@@ -1,0 +1,5 @@
+request: "a function that returns the second largest distinct value in a list of integers (so in [5, 5, 3] it is 3), in a list given in any order, and raises ValueError if the list has fewer than two distinct values"
+difficulty: easy
+category: collections
+function_name: second_largest
+signature: "def second_largest(numbers: list[int]) -> int"

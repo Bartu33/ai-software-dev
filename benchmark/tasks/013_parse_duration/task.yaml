@@ -1,0 +1,5 @@
+request: "a function that converts a duration string such as \"1h30m\", \"45s\" or \"2h5s\" into a number of seconds, where the string is one or more parts of a non-negative integer followed by a unit (h for hours, m for minutes, s for seconds), each unit appears at most once and in the order h, m, s, and anything else, including the empty string, a part without a number, an unknown unit, spaces or a repeated or out-of-order unit, raises ValueError"
+difficulty: medium
+category: parsing
+function_name: parse_duration
+signature: "def parse_duration(text: str) -> int"

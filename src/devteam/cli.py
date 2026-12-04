@@ -8,7 +8,7 @@
     python -m devteam show <run_id> [--code] [--events] [--llm]
     python -m devteam sandbox build | check
     python -m devteam models ping | check | probe [options]
-    python -m devteam bench tasks check | tournament [options]
+    python -m devteam bench tasks check | tournament | run [options]
 
 `devteam ...` works too once the package is installed, but on Windows Smart App Control may
 block the `devteam.exe` launcher; `python -m devteam ...` always works.
@@ -39,7 +39,8 @@ app = typer.Typer(add_completion=False, no_args_is_help=True,
                   help="AI Software Development Team: request -> tested Python function.")
 sandbox_app = typer.Typer(no_args_is_help=True, help="Build or check the Docker sandbox image.")
 models_app = typer.Typer(no_args_is_help=True, help="Check the configured LLM providers.")
-bench_app = typer.Typer(no_args_is_help=True, help="Benchmark tasks and model tournament.")
+bench_app = typer.Typer(no_args_is_help=True,
+                        help="Benchmark tasks, model tournament and benchmark run.")
 app.add_typer(sandbox_app, name="sandbox")
 app.add_typer(models_app, name="models")
 app.add_typer(bench_app, name="bench")
@@ -434,6 +435,14 @@ def bench_tournament(ctx: typer.Context) -> None:
     from devteam.bench import tournament
 
     _delegate(tournament.main, ctx.args)
+
+
+@bench_app.command("run", context_settings=PASSTHROUGH)
+def bench_run(ctx: typer.Context) -> None:
+    """Benchmark run over the configurations (options as in devteam.bench.run)."""
+    from devteam.bench import run as bench
+
+    _delegate(bench.main, ctx.args)
 
 
 def main() -> None:

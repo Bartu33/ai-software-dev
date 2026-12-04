@@ -1,0 +1,5 @@
+request: "a function that simulates a least-recently-used cache of a given capacity over a list of operations, each a (name, key, value) tuple where (\"put\", key, value) stores the value under the key and (\"get\", key, value) reads the key and ignores the value; it returns the results of the get operations in order, -1 for a key that is not in the cache; both a get of a present key and a put make that key the most recently used, a put of a new key into a full cache first removes the least recently used key, a put of an existing key replaces its value, and a capacity less than 1 or an unknown operation name raises ValueError"
+difficulty: hard
+category: data structures
+function_name: lru_cache_results
+signature: "def lru_cache_results(capacity: int, operations: list[tuple[str, int, int]]) -> list[int]"

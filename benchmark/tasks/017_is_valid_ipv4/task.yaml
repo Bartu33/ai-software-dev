@@ -1,0 +1,5 @@
+request: "a function that checks whether a string is a valid IPv4 address in dotted decimal form: exactly four parts separated by single dots, each part made only of the digits 0-9 with a value from 0 to 255 and no leading zero unless the part is just \"0\", and no other characters such as spaces or signs"
+difficulty: medium
+category: parsing
+function_name: is_valid_ipv4
+signature: "def is_valid_ipv4(address: str) -> bool"

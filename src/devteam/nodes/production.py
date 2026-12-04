@@ -8,7 +8,7 @@ The `*_fix` nodes are for fix rounds and connect to `verify` directly.
 from __future__ import annotations
 
 from devteam.events import event
-from devteam.execution.example_tests import render_example_tests
+from devteam.execution.example_tests import PLACEHOLDER, render_example_tests
 from devteam.execution.test_sources import extract_test_source
 from devteam.nodes import ABORT_ERRORS, Node, NodeUpdate, aborted, agent_scope
 from devteam.ports import Deps, DeveloperFixContext, QAFixContext
@@ -79,6 +79,12 @@ def make_qa_write_node(deps: Deps) -> Node:
 def make_example_tests_node(deps: Deps) -> Node:
     def make_example_tests(state: DevState) -> NodeUpdate:
         spec = Spec.model_validate(state["spec"])
+        if not deps.settings.workflow.example_tests:  # benchmark configuration F-noex
+            return {
+                "example_tests": PLACEHOLDER,
+                "events": [event("make_example_tests", "end",
+                                 "Example tests are off; placeholder file only")],
+            }
         return {
             "example_tests": render_example_tests(spec),
             "events": [

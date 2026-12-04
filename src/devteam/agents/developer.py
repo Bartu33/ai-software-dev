@@ -28,6 +28,12 @@ def check_code(code: str, spec: Spec, policy: PolicySettings | None = None) -> l
     that is not banned. `spec.allowed_imports` guides the prompt but is not a hard limit,
     so code the sandbox would accept is never sent back for repair.
     """
+    return check_source(code, spec.function_name, policy)
+
+
+def check_source(code: str, function_name: str,
+                 policy: PolicySettings | None = None) -> list[str]:
+    """`check_code` without a spec: only the name of the function is needed."""
     policy = policy or PolicySettings()
     tree, problems = parse_code(code)
     if tree is None:
@@ -49,9 +55,9 @@ def check_code(code: str, spec: Spec, policy: PolicySettings | None = None) -> l
                     f"import from `{node.module}` is not allowed (line {node.lineno}): {why}"
                 )
     if not any(
-        isinstance(n, ast.FunctionDef) and n.name == spec.function_name for n in tree.body
+        isinstance(n, ast.FunctionDef) and n.name == function_name for n in tree.body
     ):
-        problems.append(f"`solution.py` must define `def {spec.function_name}(...)` at top level")
+        problems.append(f"`solution.py` must define `def {function_name}(...)` at top level")
     return problems
 
 

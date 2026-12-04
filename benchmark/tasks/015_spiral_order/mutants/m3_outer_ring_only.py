@@ -1,0 +1,13 @@
+def spiral_order(matrix: list[list[int]]) -> list[int]:
+    if not matrix or not matrix[0]:
+        return []
+    top, bottom = 0, len(matrix) - 1
+    left, right = 0, len(matrix[0]) - 1
+    out: list[int] = []
+    out += [matrix[top][c] for c in range(left, right + 1)]
+    out += [matrix[r][right] for r in range(top + 1, bottom + 1)]
+    if top < bottom:
+        out += [matrix[bottom][c] for c in range(right - 1, left - 1, -1)]
+    if left < right:
+        out += [matrix[r][left] for r in range(bottom - 1, top, -1)]
+    return out
