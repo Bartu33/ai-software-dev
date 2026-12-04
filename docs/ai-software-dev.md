@@ -4,8 +4,8 @@
 | | |
 |---|---|
 | **Project / repository name** | `ai-software-dev` |
-| **Version** | 1.12 (28 November 2026): Phase 6a model tournament run, model choice per role (changes in §2.1) |
-| **Previous versions** | 1.11: Phase 5b Diff and Prompts tabs, LLM call log, History page. 1.10: Phase 5a Streamlit main page and its layout. 1.9: review fixes after merging Phase 0 and 3, Phase 6a tournament tasks, Phase 4 CLI. 1.8: Phase 3c structured output probe, benchmark task format, tournament code. 1.7: Phase 3b real agents, prompts, run aborts; family rule per run refined. 1.6: Phase 3a LLM layer (model factory, rate limits, daily quota, run budget); current model ids. 1.5: Phase 0 tooling (API keys from `.env`, provider ping, pre-commit). 1.4: Phase 1 (Docker sandbox) implemented. 1.3: English code base, `requirements.txt`. 1.2: review fixes, sandbox holes closed, UI decision. 1.1 (22 November 2026): provider-agnostic LLM layer |
+| **Version** | 1.13 (4 December 2026): F-see configuration for the Phase 6b benchmark; pre-commit from git GUIs (changes in §2.1) |
+| **Previous versions** | 1.12: Phase 6a model tournament run, model choice per role. 1.11: Phase 5b Diff and Prompts tabs, LLM call log, History page. 1.10: Phase 5a Streamlit main page and its layout. 1.9: review fixes after merging Phase 0 and 3, Phase 6a tournament tasks, Phase 4 CLI. 1.8: Phase 3c structured output probe, benchmark task format, tournament code. 1.7: Phase 3b real agents, prompts, run aborts; family rule per run refined. 1.6: Phase 3a LLM layer (model factory, rate limits, daily quota, run budget); current model ids. 1.5: Phase 0 tooling (API keys from `.env`, provider ping, pre-commit). 1.4: Phase 1 (Docker sandbox) implemented. 1.3: English code base, `requirements.txt`. 1.2: review fixes, sandbox holes closed, UI decision. 1.1 (22 November 2026): provider-agnostic LLM layer |
 | **Target delivery** | Working prototype + demo, by ~22 December 2026 at the latest |
 | **Platform** | Windows + Docker Desktop (WSL2 backend) |
 | **Language** | Python 3.12 |
@@ -59,6 +59,14 @@ The user types a one-sentence software request. The system runs it through a **f
 | 11 | — | Benchmark with hidden tests and ablation experiments | Quality is measured, not claimed |
 
 ### 2.1 Change log
+
+**v1.12 → v1.13 (Phase 6b: F-see)**
+
+| # | Change | Section |
+|---|---|---|
+| 1 | F-see implemented: `python -m devteam bench run --configs F-see`. `workflow.qa_sees_code` (off by default, on only in F-see) runs QA after the Developer and passes the Developer's code to QA's first draft and to every QA fix round, through the `qa_write_see` / `qa_fix_see` prompts. They differ from F's prompts only in showing the code (the rules are identical, a test checks it), so F vs F-see changes one variable. In F the nodes never pass the code and `QAFixContext` still has no code field | §2, §4.3, §7, §15.2 |
+| 2 | Pre-commit hooks run through `tools/venv_run.py`, which uses the active virtual environment or the repository's `.venv` instead of whatever `python` a git GUI finds ("No module named ruff" when committing from GitHub Desktop) | §14 |
+| 3 | A Streamlit layout test gave its events clock timestamps and expected them in input order; created back to back they tie on Windows but not on Linux. The test now sets the order explicitly | — |
 
 **v1.11 → v1.12 (Phase 6a: tournament run and model choice)**
 
@@ -1154,7 +1162,7 @@ signature: "def roman_to_int(s: str) -> int"   # every parameter and the return 
 |---|---|---|
 | B0 | Single LLM call, code only | Baseline |
 | B1 | Single agent: code + tests + fix loop | Contribution of the loop |
-| F-see | Full system, but QA **sees the code** | Experimental evidence for §2 item 1 |
+| F-see | Full system, but QA **sees the code**: it writes its tests after the Developer, with the code in its prompt (`workflow.qa_sees_code`; the `*_see` prompts differ from F's only by the code) | Experimental evidence for §2 item 1 |
 | F | Full system (this design) | Main result |
 | F-noex | Full system, example tests off | Contribution of the example tests |
 

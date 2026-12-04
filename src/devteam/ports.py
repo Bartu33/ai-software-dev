@@ -62,9 +62,13 @@ class DeveloperAgent(Protocol):
 
 
 class QAAgent(Protocol):
-    def write(self, spec: Spec) -> AgentResult[TestArtifact]: ...
+    """`code` is the Developer's solution. The nodes pass it only when
+    `workflow.qa_sees_code` is on (the benchmark's F-see configuration, §15.2); in the
+    system it is never passed, and `QAFixContext` has no code field at all."""
 
-    def fix(self, ctx: QAFixContext) -> AgentResult[TestArtifact]: ...
+    def write(self, spec: Spec, *, code: str | None = None) -> AgentResult[TestArtifact]: ...
+
+    def fix(self, ctx: QAFixContext, *, code: str | None = None) -> AgentResult[TestArtifact]: ...
 
 
 class Sandbox(Protocol):

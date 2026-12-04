@@ -255,7 +255,11 @@ def test_step_messages_of_the_real_run() -> None:
                    "passed", {"stage_failed": None, "passed": 15, "failed": 0})
     skipped = event("spec_review", "info", "Spec approval skipped")
     qa = event("qa_fix", "end", "QA updated the tests")
-    result = layout.steps([skipped, lint, qa, passed], {})
+    # steps() orders by timestamp; give the events the order of the real run explicitly
+    # (created back to back, their clock timestamps tie on Windows but not on Linux)
+    ordered = [Event(**{**e, "ts": float(i)})  # type: ignore[typeddict-item]
+               for i, e in enumerate([skipped, lint, qa, passed])]
+    result = layout.steps(ordered, {})
     assert [s.line for s in result] == [
         "Spec approval skipped", "lint failed, stopped at 'lint'", "updated the tests",
         "all passed, examples ✓, 10/10 tests passed"]

@@ -9,8 +9,7 @@ written at once to `benchmark/results/bench.csv`. A second call with the same ar
 skips the rows already in the file, so the benchmark can be spread over several days of
 free quota (§15.4).
 
-Configurations (§15.2). Only those in `CONFIGS` are implemented so far; the others are
-listed in `PLANNED` and are added one by one:
+Configurations (§15.2), all implemented:
 
 - `F`: the full system of this design, with every role's fallback chain from
   `config.yaml`, in benchmark mode: the task's signature is forced on the Analyst and
@@ -26,6 +25,10 @@ listed in `PLANNED` and are added one by one:
 - `F-noex`: F with `workflow.example_tests` off: the spec still has its examples (the
   Developer and QA see them), but they are not run as test_examples.py; a one-test
   placeholder takes the file's place.
+- `F-see`: F with `workflow.qa_sees_code` on: QA writes its tests after the Developer and
+  sees the Developer's code (and the current code in every QA fix round), through the
+  `qa_write_see` / `qa_fix_see` prompts, which differ from F's only in showing the code.
+  Everything else is F. F vs F-see is the experiment behind §2 item 1.
 
 Unlike the model tournament no role is pinned: a configuration is measured the way it is
 used. A run that ends with `all_models_failed` because of 429/5xx/timeouts (quota gone, a
@@ -98,10 +101,9 @@ CONFIGS: dict[str, str] = {
     "B1": "single agent: code + tests + fix loop",
     "F": "full system (this design)",
     "F-noex": "full system, example tests off",
-}
-PLANNED: dict[str, str] = {
     "F-see": "full system, but QA sees the code",
 }
+PLANNED: dict[str, str] = {}
 
 
 class StopBench(RuntimeError):
@@ -125,6 +127,13 @@ def without_examples(settings: Settings) -> Settings:
     """Settings of configuration F-noex: F with the example tests off."""
     return settings.model_copy(update={
         "workflow": settings.workflow.model_copy(update={"example_tests": False})})
+
+
+def qa_sees_code(settings: Settings) -> Settings:
+    """Settings of configuration F-see: F, but QA writes its tests after reading the
+    Developer's code (and sees the current code in fix rounds)."""
+    return settings.model_copy(update={
+        "workflow": settings.workflow.model_copy(update={"qa_sees_code": True})})
 
 
 def single_call(agent: BaselineDeveloper) -> RunTask:
@@ -483,6 +492,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             "F": lambda: full_system(deps),
             "F-noex": lambda: full_system(build_deps(without_examples(settings), keys,
                                                      factory=factory, sandbox=sandbox)),
+            "F-see": lambda: full_system(build_deps(qa_sees_code(settings), keys,
+                                                    factory=factory, sandbox=sandbox)),
         }
         configs = build_configs(args.configs, builders)
     except (TaskError, ValueError, SandboxUnavailable) as exc:

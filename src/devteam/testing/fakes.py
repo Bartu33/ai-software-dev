@@ -80,13 +80,16 @@ class ScriptedQA:
     fixes: list[TestArtifact] = field(default_factory=list)
     write_calls: list[Spec] = field(default_factory=list)
     fix_calls: list[QAFixContext] = field(default_factory=list)
+    codes_seen: list[str | None] = field(default_factory=list)  # one per call (F-see)
 
-    def write(self, spec: Spec) -> AgentResult[TestArtifact]:
+    def write(self, spec: Spec, *, code: str | None = None) -> AgentResult[TestArtifact]:
         self.write_calls.append(spec)
+        self.codes_seen.append(code)
         return AgentResult(self.first)
 
-    def fix(self, ctx: QAFixContext) -> AgentResult[TestArtifact]:
+    def fix(self, ctx: QAFixContext, *, code: str | None = None) -> AgentResult[TestArtifact]:
         self.fix_calls.append(ctx)
+        self.codes_seen.append(code)
         return AgentResult(_next(self.fixes, "qa.fix"))
 
 

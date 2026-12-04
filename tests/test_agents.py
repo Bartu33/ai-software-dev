@@ -367,3 +367,33 @@ def test_agent_policy_matches_the_sandbox_runner() -> None:
     from devteam.execution import runner
 
     assert set(runner.DEFAULT_BANNED) == set(PolicySettings().banned_modules)
+
+
+# --- F-see (benchmark configuration, §15.2) ----------------------------------------------
+
+
+def test_qa_sees_the_code_only_when_it_is_passed() -> None:
+    dispute = Dispute(test_file=TESTS_FILE, test_name="test_case_3", reason="contradicts",
+                      spec_quote="ties broken alphabetically")
+    fixed = sample_test_artifact(SPEC, variant="# fixed").model_copy(update={
+        "dispute_resolutions": [DisputeResolution(test_name="test_case_3", accepted=True,
+                                                  reason="ok")]})
+    team = Team(qa=[ok(TESTS), ok(fixed)])
+    team.qa.write(SPEC, code=SOLUTION_V2)
+    team.qa.fix(_qa_ctx(dispute), code=SOLUTION_V1)
+    first, second = team.model("qa").inputs
+    assert SOLUTION_V2 in str(first[-1].content)
+    assert "has written from the same specification" in str(first[0].content)
+    assert SOLUTION_V1 in str(second[-1].content)
+    assert "current solution code" in str(second[0].content)
+
+
+def test_see_prompts_differ_from_f_only_by_showing_the_code() -> None:
+    def rules(text: str) -> str:
+        return text.split("Rules:", 1)[1]
+
+    for name in ("qa_write", "qa_fix"):
+        f, see = load_prompt(name), load_prompt(f"{name}_see")
+        assert rules(f.system.template) == rules(see.system.template)
+        assert "$code" in see.user.template and "$code" not in f.user.template
+        assert "never see" in f.system.template and "never see" not in see.system.template

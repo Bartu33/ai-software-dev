@@ -1,7 +1,9 @@
 """QA agent: writes and fixes `test_solution.py` from the spec alone (design §4.3).
 
-Independent verification is structural: neither `write(spec)` nor `QAFixContext` carries
-the solution code, so no message this agent sends can contain it.
+Independent verification is structural: neither the spec nor `QAFixContext` carries the
+solution code, so no message this agent sends can contain it. The only way in is the
+`code` argument, which the nodes pass only for the benchmark's F-see configuration
+(`workflow.qa_sees_code`, §15.2); it switches to the `*_see` prompts.
 """
 
 from __future__ import annotations
@@ -90,18 +92,25 @@ def render_disputes(ctx: QAFixContext) -> str:
 class QA(LLMAgent):
     role = "qa"
 
-    def write(self, spec: Spec) -> AgentResult[TestArtifact]:
-        messages = load_prompt("qa_write").messages(
-            spec=spec_json(spec), function_name=spec.function_name
-        )
+    def write(self, spec: Spec, *, code: str | None = None) -> AgentResult[TestArtifact]:
+        """`code` (F-see only, §15.2) switches to the prompt that shows the solution."""
+        values = {"spec": spec_json(spec), "function_name": spec.function_name}
+        if code is None:
+            messages = load_prompt("qa_write").messages(**values)
+        else:
+            messages = load_prompt("qa_write_see").messages(**values, code=code)
         return self._ask(TestArtifact, messages, lambda art: check_tests(art, spec))
 
-    def fix(self, ctx: QAFixContext) -> AgentResult[TestArtifact]:
-        messages = load_prompt("qa_fix").messages(
-            spec=spec_json(ctx.spec),
-            function_name=ctx.spec.function_name,
-            tests=ctx.tests,
-            report=render_report(ctx),
-            disputes=render_disputes(ctx),
-        )
+    def fix(self, ctx: QAFixContext, *, code: str | None = None) -> AgentResult[TestArtifact]:
+        values = {
+            "spec": spec_json(ctx.spec),
+            "function_name": ctx.spec.function_name,
+            "tests": ctx.tests,
+            "report": render_report(ctx),
+            "disputes": render_disputes(ctx),
+        }
+        if code is None:
+            messages = load_prompt("qa_fix").messages(**values)
+        else:
+            messages = load_prompt("qa_fix_see").messages(**values, code=code)
         return self._ask(TestArtifact, messages, lambda art: check_fix(art, ctx), fix_mode=True)

@@ -25,6 +25,10 @@ class WorkflowSettings(BaseModel):
     # Run the spec's examples as test_examples.py (§5.1). Off only for the benchmark's F-noex
     # configuration (§15.2): a one-test placeholder takes the file's place.
     example_tests: bool = True
+    # Show the Developer's code to QA (§2 item 1, the first draft's design). Off in the
+    # system; on only for the benchmark's F-see configuration (§15.2), which measures what
+    # independent verification is worth. QA then writes its tests after the Developer.
+    qa_sees_code: bool = False
 
 
 class SandboxSettings(BaseModel):

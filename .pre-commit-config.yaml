@@ -1,24 +1,25 @@
 # Project's own quality gate (design §14). Install once: python -m pre_commit install
-# The hooks use the tools already installed in the active environment (language: system),
+# The hooks run ruff and mypy from the project's environment: tools/venv_run.py picks the active
+# virtual environment or .venv, so committing from GitHub Desktop works too (language: system),
 # so their versions match requirements.txt. Tests (including the Docker ones) are not run here.
 repos:
   - repo: local
     hooks:
       - id: ruff
         name: ruff check
-        entry: python -m ruff check src tests app
+        entry: python tools/venv_run.py ruff check src tests app tools
         language: system
         types: [python]
         pass_filenames: false
       - id: mypy
         name: mypy --strict
-        entry: python -m mypy
+        entry: python tools/venv_run.py mypy
         language: system
         types: [python]
         pass_filenames: false
       - id: mypy-app
         name: mypy --strict (Streamlit page)
-        entry: python -m mypy app
+        entry: python tools/venv_run.py mypy app
         language: system
         types: [python]
         pass_filenames: false

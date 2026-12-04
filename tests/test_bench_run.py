@@ -23,6 +23,7 @@ from devteam.bench.run import (
     format_summary,
     full_system,
     main,
+    qa_sees_code,
     read_rows,
     single_call,
     solo_loop,
@@ -209,11 +210,9 @@ def test_only_implemented_configs_can_be_built(task: Task) -> None:
     builders = {"B0": builder("B0"), "F": builder("F")}
     assert list(build_configs(["F", "B0", "F"], builders)) == ["F", "B0"]
     assert built == ["F", "B0"]
-    with pytest.raises(ValueError, match="not implemented yet: F-see"):
-        build_configs(["F-see"], builders)
     with pytest.raises(ValueError, match="unknown configuration: X"):
         build_configs(["X"], builders)
-    assert list(CONFIGS) == ["B0", "B1", "F", "F-noex"]
+    assert list(CONFIGS) == ["B0", "B1", "F", "F-noex", "F-see"]  # every one of §15.2
 
 
 def test_summary_only_needs_no_keys_or_sandbox(tmp_path: Path, task: Task,
@@ -488,3 +487,34 @@ def test_placeholder_passes_the_real_runner() -> None:
     report = SubprocessSandbox().verify(files, "clamp")
     assert report.stage_failed is None and report.failed == 0
     assert [t.name for t in report.tests if t.file == EXAMPLES_FILE] == ["test_no_example_tests"]
+
+
+# --- F-see: full system, but QA sees the code -------------------------------------------
+
+
+def test_qa_sees_code_is_off_by_default() -> None:
+    assert agent_settings().workflow.qa_sees_code is False
+    assert load_settings("config.yaml").workflow.qa_sees_code is False
+
+
+def test_qa_sees_code_only_turns_on_that_switch() -> None:
+    settings = agent_settings(max_attempts=2)
+    see = qa_sees_code(settings)
+    assert see.workflow.qa_sees_code is True and see.workflow.max_attempts == 2
+    assert see.workflow.example_tests is True and see.models == settings.models
+    assert settings.workflow.qa_sees_code is False  # the original is not changed
+
+
+def test_f_see_shows_the_code_to_qa(tmp_path: Path, task: Task) -> None:
+    deps, _ = scripted_deps(qa_sees_code(agent_settings()))
+    b = bench(tmp_path, task, {"F-see": full_system(deps)})
+    b.run(reps=1)
+    [row] = read_rows(b.csv_path)
+    assert (row["config"], row["status"], row["hidden_rate"]) == ("F-see", "passed", "1.000")
+    assert deps.qa.codes_seen == [GOOD]  # type: ignore[attr-defined]
+
+
+def test_f_never_shows_the_code_to_qa(tmp_path: Path, task: Task) -> None:
+    deps, _ = scripted_deps(agent_settings())
+    bench(tmp_path, task, {"F": full_system(deps)}).run(reps=1)
+    assert deps.qa.codes_seen == [None]  # type: ignore[attr-defined]

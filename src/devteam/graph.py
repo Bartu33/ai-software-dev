@@ -29,6 +29,9 @@ from devteam.settings import Settings
 from devteam.state import DevState, Mode
 
 FAN_OUT = ["developer_write", "qa_write", "make_example_tests"]
+# F-see (§15.2): QA reads the Developer's code, so it runs after developer_write.
+FAN_OUT_QA_SEES_CODE = ["developer_write", "make_example_tests"]
+JOIN_QA_SEES_CODE = ["qa_write", "make_example_tests"]
 
 DevGraph = CompiledStateGraph[DevState, None, DevState, DevState]
 
@@ -56,6 +59,11 @@ def route_after_qa_fix(state: DevState) -> str:
 
 def build_graph(deps: Deps, checkpointer: BaseCheckpointSaver[str] | None = None) -> DevGraph:
     stagnation = deps.settings.workflow.stagnation_detection
+    sees_code = deps.settings.workflow.qa_sees_code
+
+    def route_to_production(state: DevState) -> str | list[str]:
+        route = route_after_review(state)
+        return FAN_OUT_QA_SEES_CODE if sees_code and isinstance(route, list) else route
 
     def route_after_verify(state: DevState) -> Route:
         if state.get("aborts"):  # an agent aborted the run (budget, models, output)
@@ -75,9 +83,14 @@ def build_graph(deps: Deps, checkpointer: BaseCheckpointSaver[str] | None = None
 
     builder.add_edge(START, "analyst")
     builder.add_conditional_edges("analyst", route_after_analyst, ["spec_review", "finalize"])
-    builder.add_conditional_edges("spec_review", route_after_review, ["analyst", *FAN_OUT])
-    # join: verify does not start until all three have finished
-    builder.add_edge(FAN_OUT, "verify")
+    builder.add_conditional_edges("spec_review", route_to_production, ["analyst", *FAN_OUT])
+    if sees_code:
+        # F-see: QA after the Developer; verify waits for QA and the example tests
+        builder.add_edge("developer_write", "qa_write")
+        builder.add_edge(JOIN_QA_SEES_CODE, "verify")
+    else:
+        # join: verify does not start until all three have finished
+        builder.add_edge(FAN_OUT, "verify")
     builder.add_conditional_edges("verify", route_after_verify,
                                   ["finalize", "developer_fix", "qa_fix"])
     builder.add_conditional_edges("developer_fix", route_after_developer_fix,

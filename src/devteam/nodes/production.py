@@ -49,15 +49,23 @@ def make_developer_write_node(deps: Deps) -> Node:
 
 
 def make_qa_write_node(deps: Deps) -> Node:
+    sees_code = deps.settings.workflow.qa_sees_code
+
     def qa_write(state: DevState) -> NodeUpdate:
         spec = Spec.model_validate(state["spec"])
+        if sees_code and state.get("aborts"):
+            return {}  # F-see: QA runs after the Developer, who ended the run
         try:
             with agent_scope(state):
-                result = deps.qa.write(spec)
+                if sees_code:  # benchmark configuration F-see (§15.2)
+                    result = deps.qa.write(spec, code=state.get("code", ""))
+                else:
+                    result = deps.qa.write(spec)
         except ABORT_ERRORS as exc:
             return aborted("qa_write", exc)
         art = result.output
-        events = [event("qa_write", "end", "QA wrote the tests (without seeing the code)")]
+        how = "after reading the code" if sees_code else "without seeing the code"
+        events = [event("qa_write", "end", f"QA wrote the tests ({how})")]
         missing = [
             e.description for e in spec.edge_cases if not art.coverage_map.get(e.description)
         ]
@@ -181,7 +189,10 @@ def make_qa_fix_node(deps: Deps) -> Node:
         )
         try:
             with agent_scope(state):
-                result = deps.qa.fix(ctx)
+                if wf.qa_sees_code:  # benchmark configuration F-see (§15.2)
+                    result = deps.qa.fix(ctx, code=state.get("code", ""))
+                else:
+                    result = deps.qa.fix(ctx)
         except ABORT_ERRORS as exc:
             return aborted("qa_fix", exc)
         art = result.output

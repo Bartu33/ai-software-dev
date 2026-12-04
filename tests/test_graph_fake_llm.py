@@ -278,3 +278,69 @@ def test_sqlite_checkpointer_resumes_in_a_new_graph(tmp_path: Path) -> None:
     second = build_graph(deps, sqlite_checkpointer(db))
     out = second.invoke(Command(resume={"approved": True}), cfg)
     assert out["status"] == "passed"
+
+
+# --- F-see (benchmark configuration, §15.2): QA sees the code ---------------------------
+
+SEE = Settings(workflow=WorkflowSettings(qa_sees_code=True))
+
+
+def test_f_see_qa_writes_after_reading_the_developers_code() -> None:
+    h = make_harness(reports=[make_report()], settings=SEE)
+    out = h.run()
+
+    assert out["status"] == "passed"
+    assert h.qa.codes_seen == [SOLUTION_V1]
+    nodes = _nodes(out)
+    assert nodes.index("qa_write") > nodes.index("developer_write")
+    assert len(h.sandbox.calls) == 1  # the join still waits for QA and the example tests
+    assert any("after reading the code" in e["message"] for e in out["events"])
+
+
+def test_f_see_qa_fix_sees_the_current_code() -> None:
+    corrected = TestArtifact(
+        code=sample_tests(variant="# corrected"),
+        dispute_resolutions=[DisputeResolution(test_name="test_case_1", accepted=True,
+                                               reason="you are right")],
+    )
+    h = make_harness(
+        reports=[make_report(failing=[(TESTS_FILE, "test_case_1")]), make_report()],
+        dev_fixes=[_fix(SOLUTION_V2, _dispute("test_case_1"))],
+        qa_fixes=[corrected],
+        settings=SEE,
+    )
+    out = h.run()
+    assert out["status"] == "passed"
+    assert h.qa.codes_seen == [SOLUTION_V1, SOLUTION_V2]  # write, then fix after the dispute
+
+
+def test_f_never_shows_the_code_to_qa() -> None:
+    corrected = TestArtifact(
+        code=sample_tests(variant="# corrected"),
+        dispute_resolutions=[DisputeResolution(test_name="test_case_1", accepted=True,
+                                               reason="you are right")],
+    )
+    h = make_harness(
+        reports=[make_report(failing=[(TESTS_FILE, "test_case_1")]), make_report()],
+        dev_fixes=[_fix(SOLUTION_V2, _dispute("test_case_1"))],
+        qa_fixes=[corrected],
+    )
+    out = h.run()
+    assert h.qa.codes_seen == [None, None]
+    assert any("without seeing the code" in e["message"] for e in out["events"])
+
+
+def test_f_see_developer_abort_skips_qa() -> None:
+    from devteam.llm.usage import BudgetExceeded
+    from devteam.ports import AgentResult
+
+    class Broke:
+        def write(self, spec: object) -> AgentResult[CodeArtifact]:
+            raise BudgetExceeded(130_000, 120_000)
+
+    h = make_harness(reports=[], settings=SEE)
+    deps = Deps(h.analyst, Broke(), h.qa, h.sandbox, SEE)  # type: ignore[arg-type]
+    state = initial_state("x", settings=SEE, mode="auto")
+    out = build_graph(deps).invoke(state, run_config(state["run_id"], SEE))
+    assert (out["status"], out["outcome_reason"]) == ("aborted", "budget_exceeded")
+    assert h.qa.codes_seen == [] and h.sandbox.calls == []
