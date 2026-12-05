@@ -16,7 +16,7 @@ Design document: [`docs/ai-software-dev.md`](docs/ai-software-dev.md)
 | 6a. Benchmark tasks | In progress: the 6 tournament tasks (2 easy, 2 medium, 2 hard, 3 mutants each) are reviewed and pass `bench.tasks check`. Tournament run (108 runs, `benchmark/results/tournament.csv`): Developer `gpt-oss-120b` (tied with `deepseek-flash` at 100% on the hidden tests), QA Gemini Flash-Lite (91% of the mutants caught); winners in `config.yaml` (design §9.4, §9.5). All 20 tasks written (7 easy, 8 medium, 5 hard; 3 mutants each) and pass `bench.tasks check`; tasks 010–020 still need the human review of their hidden tests (design §15.1) |
 | **4. CLI + persistence** | **Done** (`python -m devteam run / resume / history / show / sandbox / models / bench`) |
 | 5. Streamlit | Done: `streamlit run app/main.py`. 5a: summary strip, live graph, step feed, workspace tabs for spec approval, code, tests, verification and result with zip. 5b: Diff tab (changes per round), Prompts tab (full prompt and answer of every LLM call, logged under `runs/<run_id>/llm/`), History page |
-| 6b. Benchmark run | In progress: `python -m devteam bench run` (resumable, `benchmark/results/bench.csv`, summary with mean ± std and self-deception) with all five configurations: F (full system), B0 (single LLM call), B1 (single agent with tests and fix loop), F-noex (F without example tests) and F-see (F, but QA writes its tests after reading the code) |
+| **6b. Benchmark run** | **Done** (5 Dec 2026): 300 runs (20 tasks × 5 configurations × 3 repetitions) in `benchmark/results/bench.csv`; tables in `benchmark/results/summary.md`, chart with error bars in `benchmark/results/bench_chart.png` (`python tools/bench_report.py`). Runs passing every hidden test: B0 97%, B1 87%, F-noex 92%, F-see 87%, F 90%; F beats F-see on 7 tasks, loses on 3 (sign test p = 0.34). Results, setup and limitations in design §15.6 |
 | 7 | Not started |
 
 ## Setup
@@ -164,6 +164,7 @@ python -m devteam.llm.probe        # structured output method per model x schema
 python -m devteam.bench.tasks check                       # check the benchmark tasks (Docker)
 python -m devteam.bench.tournament --role developer --models deepseek:deepseek-flash --reps 3
 python -m devteam.bench.run --configs F --tasks 001 002 --reps 1
+python tools/bench_report.py       # Phase 6b tables (summary.md) and chart (bench_chart.png) from bench.csv
 ```
 
 `devteam.agents.smoke` is the older developer command for one run without spec approval and

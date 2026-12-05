@@ -38,6 +38,7 @@ mypy==2.4.1
 types-PyYAML==6.0.12.20261122
 types-docker==7.2.0.20261122
 pre-commit==4.7.0
+matplotlib==3.11.2              # benchmark chart: tools/bench_report.py (design §15.5)
 
 # --- this project (editable install, makes `import devteam` work) ----------
 -e .
