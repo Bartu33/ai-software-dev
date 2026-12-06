@@ -265,3 +265,19 @@ def test_approval_prompt_shows_the_keys_and_ignores_case(
     assert result.exit_code == 0, result.output
     assert "[a]pprove / [r]evise / [q]uit" in result.output
     assert "Please select one of the available options" not in result.output
+
+
+def test_unusable_sandbox_gives_a_short_message(
+    monkeypatch: pytest.MonkeyPatch, config: Path
+) -> None:
+    from devteam.execution.sandbox import SandboxUnavailable
+
+    def no_docker(settings: Settings) -> Deps:
+        raise SandboxUnavailable("Cannot reach Docker. Start Docker Desktop and try again.")
+
+    monkeypatch.setattr(cli, "make_deps", no_docker)
+    for args in (["run", "x", "--yes"], ["resume", "abc"]):
+        result = runner.invoke(cli.app, [*args, "--config", str(config)])
+        assert result.exit_code == 2
+        assert "Start Docker Desktop" in result.output
+        assert "Traceback" not in result.output

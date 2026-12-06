@@ -73,6 +73,18 @@ def make_session(settings: Settings) -> Session:
     return Session(make_deps(settings), settings)
 
 
+def _open_session(settings: Settings) -> Session:
+    """`make_session` with a one-line message instead of a traceback when the sandbox
+    is not usable (Docker Desktop not running, image missing or out of date)."""
+    from devteam.execution.sandbox import SandboxUnavailable
+
+    try:
+        return make_session(settings)
+    except SandboxUnavailable as exc:
+        console.print(f"[red]Error:[/] {escape(str(exc))}")
+        raise typer.Exit(2) from None
+
+
 # --- rendering -----------------------------------------------------------------------
 
 
@@ -220,7 +232,7 @@ def run(
 ) -> None:
     """Turn a request into tested code."""
     settings = _load(config, max_attempts)
-    session = make_session(settings)
+    session = _open_session(settings)
     ask = _approve_all if yes else ask_spec_interactive
     mode: Mode = "auto" if yes else "interactive"
     try:
@@ -245,7 +257,7 @@ def resume(
 ) -> None:
     """Continue a run that was paused at spec approval or interrupted."""
     settings = _load(config)
-    session = make_session(settings)
+    session = _open_session(settings)
     full_id = session.store.find(run_id)
     if full_id is None:
         console.print(f"[red]No run matches {escape(run_id)!r}.[/]")

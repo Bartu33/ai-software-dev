@@ -25,11 +25,14 @@ workflow:
 # runs/probe/2026-11-28*.csv); re-run the probe when a model or provider changes.
 models:
   analyst:
-    - { provider: groq,         model: "openai/gpt-oss-20b",    family: gpt-oss,  temperature: 0.2, max_tokens: 2500, structured_method: json_schema }
+    # Probe of 6 Dec 2026 (runs/probe/2026-12-06.csv): gpt-oss-20b no longer passes Spec with
+    # json_schema (it returns the JSON schema itself) or function_calling (400 "Tool call
+    # validation failed"); that caused the Analyst 400s and the 9 Analyst aborts of the 6b run
+    # (§15.6). gpt-oss-120b passes every schema with json_schema, so it goes first.
+    - { provider: groq,         model: "openai/gpt-oss-120b",   family: gpt-oss,  temperature: 0.2, max_tokens: 2500, structured_method: json_schema }
     - { provider: google_genai, model: "gemini-3.5-flash-lite", family: gemini,   supports_temperature: false, temperature: 0.2, max_tokens: 2500, structured_method: json_schema }
-    # Third option so the chain does not rest on Gemini's 500 requests/day; passed Spec only with
-    # function_calling in the probe (28 Nov 2026).
-    - { provider: groq,         model: "openai/gpt-oss-120b",   family: gpt-oss,  temperature: 0.2, max_tokens: 2500, structured_method: function_calling }
+    # Last resort; only json_mode works for it (probe 6 Dec 2026).
+    - { provider: groq,         model: "openai/gpt-oss-20b",    family: gpt-oss,  temperature: 0.2, max_tokens: 2500, structured_method: json_mode }
     # Nemotron returns no valid Spec with any method, even with max_tokens 8000 (it runs into the
     # length limit or answers without a structured part; probe 28 Nov 2026):
     # - { provider: nvidia,       model: "nvidia/nemotron-3.5-lightning-30b-a3b", family: nemotron, temperature: 0.2, max_tokens: 2500, structured_method: json_schema }

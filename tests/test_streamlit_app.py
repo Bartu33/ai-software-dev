@@ -232,3 +232,23 @@ def test_history_page_without_runs(app: AppTest) -> None:
     app.run()
     assert not app.exception
     assert any("No runs yet" in i.value for i in app.info)
+
+
+def test_unusable_sandbox_shows_a_short_error(monkeypatch: pytest.MonkeyPatch,
+                                               tmp_path: Path) -> None:
+    from devteam.execution.sandbox import SandboxUnavailable
+
+    config = tmp_path / "config.yaml"
+    config.write_text(f'output:\n  runs_dir: "{(tmp_path / "runs").as_posix()}"\n',
+                      encoding="utf-8")
+    monkeypatch.setenv("DEVTEAM_CONFIG", str(config))
+
+    def no_docker(settings: Settings) -> Deps:
+        raise SandboxUnavailable("Cannot reach Docker. Start Docker Desktop and try again.")
+
+    monkeypatch.setattr(cli, "make_deps", no_docker)
+    st.cache_resource.clear()
+    at = AppTest.from_file(str(APP), default_timeout=30)
+    at.run()
+    assert not at.exception
+    assert any("Start Docker Desktop" in str(e.value) for e in at.error)

@@ -4,8 +4,8 @@
 | | |
 |---|---|
 | **Project / repository name** | `ai-software-dev` |
-| **Version** | 1.14 (5 December 2026): Phase 6b benchmark run and results (changes in §2.1, results in §15.6) |
-| **Previous versions** | 1.13: F-see configuration for the Phase 6b benchmark; pre-commit from git GUIs. 1.12: Phase 6a model tournament run, model choice per role. 1.11: Phase 5b Diff and Prompts tabs, LLM call log, History page. 1.10: Phase 5a Streamlit main page and its layout. 1.9: review fixes after merging Phase 0 and 3, Phase 6a tournament tasks, Phase 4 CLI. 1.8: Phase 3c structured output probe, benchmark task format, tournament code. 1.7: Phase 3b real agents, prompts, run aborts; family rule per run refined. 1.6: Phase 3a LLM layer (model factory, rate limits, daily quota, run budget); current model ids. 1.5: Phase 0 tooling (API keys from `.env`, provider ping, pre-commit). 1.4: Phase 1 (Docker sandbox) implemented. 1.3: English code base, `requirements.txt`. 1.2: review fixes, sandbox holes closed, UI decision. 1.1 (22 November 2026): provider-agnostic LLM layer |
+| **Version** | 1.15 (6 December 2026): Analyst chain reordered after the probe of 6 Dec; short message when Docker is not reachable (changes in §2.1) |
+| **Previous versions** | 1.14: Phase 6b benchmark run and results. 1.13: F-see configuration for the Phase 6b benchmark; pre-commit from git GUIs. 1.12: Phase 6a model tournament run, model choice per role. 1.11: Phase 5b Diff and Prompts tabs, LLM call log, History page. 1.10: Phase 5a Streamlit main page and its layout. 1.9: review fixes after merging Phase 0 and 3, Phase 6a tournament tasks, Phase 4 CLI. 1.8: Phase 3c structured output probe, benchmark task format, tournament code. 1.7: Phase 3b real agents, prompts, run aborts; family rule per run refined. 1.6: Phase 3a LLM layer (model factory, rate limits, daily quota, run budget); current model ids. 1.5: Phase 0 tooling (API keys from `.env`, provider ping, pre-commit). 1.4: Phase 1 (Docker sandbox) implemented. 1.3: English code base, `requirements.txt`. 1.2: review fixes, sandbox holes closed, UI decision. 1.1 (22 November 2026): provider-agnostic LLM layer |
 | **Target delivery** | Working prototype + demo, by ~22 December 2026 at the latest |
 | **Platform** | Windows + Docker Desktop (WSL2 backend) |
 | **Language** | Python 3.12 |
@@ -59,6 +59,13 @@ The user types a one-sentence software request. The system runs it through a **f
 | 11 | — | Benchmark with hidden tests and ablation experiments | Quality is measured, not claimed |
 
 ### 2.1 Change log
+
+**v1.14 → v1.15 (Analyst chain after the probe of 6 Dec 2026)**
+
+| # | Change | Section |
+|---|---|---|
+| 1 | Probe of 6 Dec 2026 (`runs/probe/2026-12-06.csv`, all four providers with a key): Groq `gpt-oss-20b` no longer passes `Spec` with `json_schema` (it answers with the JSON schema itself) or `function_calling` (400 "Tool call validation failed"); only `json_mode` works. It was the Analyst's first model with `json_schema`, which explains the Analyst 400s and the 9 Analyst aborts of the 6b run (§15.6), aborts that only hit F, F-noex and F-see (B0 and B1 have no Analyst). New Analyst chain: Groq `gpt-oss-120b` (`json_schema`, passed every schema) → Gemini Flash-Lite (`json_schema`) → `gpt-oss-20b` (`json_mode`). Other findings: Gemini and `gpt-oss-120b` pass every schema with `json_schema`; DeepSeek passes `Spec` only with `function_calling`; Nemotron still fails `Spec` | §9.4, §13 |
+| 2 | `devteam run` / `resume` and the Streamlit page print one line ("Cannot reach Docker. Start Docker Desktop and try again.", image missing or out of date) instead of a traceback when the sandbox is not usable | §8.4, §10 |
 
 **v1.13 → v1.14 (Phase 6b: benchmark run and results)**
 
@@ -751,7 +758,7 @@ Assume a single run uses roughly **~14K input + ~6K output tokens** (analysis ~2
 
 | Role | Primary | Fallback 1 | Fallback 2 | Rationale |
 |---|---|---|---|---|
-| Analyst | Groq `openai/gpt-oss-20b` (`json_schema`) | Gemini `gemini-3.5-flash-lite` (`json_schema`) | Groq `openai/gpt-oss-120b` (`function_calling`) | Starting assignment, not part of the tournament. Short, structuring work; speed matters |
+| Analyst | Groq `openai/gpt-oss-120b` (`json_schema`) | Gemini `gemini-3.5-flash-lite` (`json_schema`) | Groq `openai/gpt-oss-20b` (`json_mode`) | Not part of the tournament. Reordered after the probe of 6 Dec 2026: `gpt-oss-20b` no longer passes `Spec` with `json_schema` (v1.15) |
 | Developer | Groq `openai/gpt-oss-120b` (`json_schema`, `max_tokens` 4000) | DeepSeek `deepseek-flash` (paid, small credit; `json_mode`, `max_tokens` 8000) | NIM Nemotron (`json_schema`) | Tournament: `gpt-oss-120b` and `deepseek-flash` both 100% ± 0 on the hidden tests; the free model goes first (§9.3, §19). DeepSeek takes over when Groq's 200K tokens/day is used up (§9.6). Groq's 8K tokens/min was no problem (~2.2K tokens per call) |
 | QA | Gemini Flash-Lite (`json_schema`) | Groq `openai/gpt-oss-120b` (`json_mode`) | NIM `nvidia/nemotron-3.5-lightning-30b-a3b` (`json_schema`, `max_tokens` 8000) | Tournament: Gemini caught the most mutants (91% ± 3) and is the fastest; a different family from the Developer primary |
 
@@ -1036,9 +1043,9 @@ workflow:
 # structured_method: verified per role with `python -m devteam.llm.probe` (28 Nov 2026, §9.4).
 models:
   analyst:
-    - { provider: groq,         model: "openai/gpt-oss-20b",    family: gpt-oss,  temperature: 0.2, max_tokens: 2500, structured_method: json_schema }
-    - { provider: google_genai, model: "gemini-3.5-flash-lite", family: gemini,   temperature: 0.2, max_tokens: 2500, structured_method: json_schema }
-    - { provider: groq,         model: "openai/gpt-oss-120b",   family: gpt-oss,  temperature: 0.2, max_tokens: 2500, structured_method: function_calling }
+    - { provider: groq,         model: "openai/gpt-oss-120b",   family: gpt-oss,  temperature: 0.2, max_tokens: 2500, structured_method: json_schema }
+    - { provider: google_genai, model: "gemini-3.5-flash-lite", family: gemini,   supports_temperature: false, temperature: 0.2, max_tokens: 2500, structured_method: json_schema }
+    - { provider: groq,         model: "openai/gpt-oss-20b",    family: gpt-oss,  temperature: 0.2, max_tokens: 2500, structured_method: json_mode }
     # Nemotron: no valid Spec with any method (probe), commented out
     # Mistral (paid since the free API tier was removed; no key, decision pending):
     # - { provider: mistralai, model: "mistral-medium-latest", family: mistral, temperature: 0.2, max_tokens: 2500, structured_method: function_calling }

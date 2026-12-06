@@ -18,6 +18,7 @@ from typing import Any
 import streamlit as st
 
 from devteam import cli
+from devteam.execution.sandbox import SandboxUnavailable
 from devteam.schemas import EXAMPLES_FILE, SOLUTION_FILE, TESTS_FILE
 from devteam.session import RunResult, Session
 from devteam.settings import load_settings
@@ -361,7 +362,11 @@ def draw_workspace(ctx: Context) -> None:
 
 def main() -> None:
     settings = load_settings(config_path())
-    session = get_session(config_path())
+    try:
+        session = get_session(config_path())
+    except SandboxUnavailable as exc:  # Docker Desktop not running, image missing or old
+        st.error(str(exc))
+        st.stop()
     controller = flow.RunController(session)
     run_id = current_run_id()
     view = controller.view(run_id) if run_id else None
