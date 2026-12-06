@@ -4,8 +4,8 @@
 | | |
 |---|---|
 | **Project / repository name** | `ai-software-dev` |
-| **Version** | 1.13 (4 December 2026): F-see configuration for the Phase 6b benchmark; pre-commit from git GUIs (changes in §2.1) |
-| **Previous versions** | 1.12: Phase 6a model tournament run, model choice per role. 1.11: Phase 5b Diff and Prompts tabs, LLM call log, History page. 1.10: Phase 5a Streamlit main page and its layout. 1.9: review fixes after merging Phase 0 and 3, Phase 6a tournament tasks, Phase 4 CLI. 1.8: Phase 3c structured output probe, benchmark task format, tournament code. 1.7: Phase 3b real agents, prompts, run aborts; family rule per run refined. 1.6: Phase 3a LLM layer (model factory, rate limits, daily quota, run budget); current model ids. 1.5: Phase 0 tooling (API keys from `.env`, provider ping, pre-commit). 1.4: Phase 1 (Docker sandbox) implemented. 1.3: English code base, `requirements.txt`. 1.2: review fixes, sandbox holes closed, UI decision. 1.1 (22 November 2026): provider-agnostic LLM layer |
+| **Version** | 1.14 (5 December 2026): Phase 6b benchmark run and results (changes in §2.1, results in §15.6) |
+| **Previous versions** | 1.13: F-see configuration for the Phase 6b benchmark; pre-commit from git GUIs. 1.12: Phase 6a model tournament run, model choice per role. 1.11: Phase 5b Diff and Prompts tabs, LLM call log, History page. 1.10: Phase 5a Streamlit main page and its layout. 1.9: review fixes after merging Phase 0 and 3, Phase 6a tournament tasks, Phase 4 CLI. 1.8: Phase 3c structured output probe, benchmark task format, tournament code. 1.7: Phase 3b real agents, prompts, run aborts; family rule per run refined. 1.6: Phase 3a LLM layer (model factory, rate limits, daily quota, run budget); current model ids. 1.5: Phase 0 tooling (API keys from `.env`, provider ping, pre-commit). 1.4: Phase 1 (Docker sandbox) implemented. 1.3: English code base, `requirements.txt`. 1.2: review fixes, sandbox holes closed, UI decision. 1.1 (22 November 2026): provider-agnostic LLM layer |
 | **Target delivery** | Working prototype + demo, by ~22 December 2026 at the latest |
 | **Platform** | Windows + Docker Desktop (WSL2 backend) |
 | **Language** | Python 3.12 |
@@ -59,6 +59,15 @@ The user types a one-sentence software request. The system runs it through a **f
 | 11 | — | Benchmark with hidden tests and ablation experiments | Quality is measured, not claimed |
 
 ### 2.1 Change log
+
+**v1.13 → v1.14 (Phase 6b: benchmark run and results)**
+
+| # | Change | Section |
+|---|---|---|
+| 1 | Phase 6b done: 300 runs (20 tasks × 5 configurations × 3 repetitions, ~1.7M tokens, ~1.7 h of run time) in `benchmark/results/bench.csv`; results, setup and limitations in §15.6 | §15.6, §16 |
+| 2 | The run used five parallel `bench run` processes, one Groq account key each, each with its own `llm.quota_db` and CSV (4 tasks per process), and Gemini limited to 3 requests/min per process (15 in total). No NVIDIA key (Nemotron skipped in every chain) and no DeepSeek balance (402), so Developer = `gpt-oss-120b` and QA = Gemini in every run; checked row by row | §15.4, §15.6 |
+| 3 | `tools/bench_report.py` merges the CSVs into `bench.csv` and writes `summary.md` (per-configuration table, per-task k/3, sign tests, failure types) and `bench_chart.png` (error bars: Wilson 95% interval); `matplotlib` added to `requirements.txt` | §15.5, §15.6 |
+| 4 | Benchmark repetitions settled at 3 | §19 |
 
 **v1.12 → v1.13 (Phase 6b: F-see)**
 
@@ -1210,6 +1219,31 @@ signature: "def roman_to_int(s: str) -> int"   # every parameter and the return 
 
 Results are written to `benchmark/results/` as CSV. A chart with error bars is produced for the report and the presentation.
 
+### 15.6 Results (Phase 6b, 5 Dec 2026)
+
+`benchmark/results/bench.csv` (300 rows), `summary.md` (all tables) and `bench_chart.png`, regenerated with `python tools/bench_report.py`.
+
+**Setup and deviations from the plan.**
+- The 300 runs were done in one session with five parallel `bench run` processes. Each had its own Groq account key, its own `llm.quota_db` and its own CSV (4 tasks per process); the CSVs were merged afterwards. Gemini (one key; QA and the Analyst fallback) was limited to 3 requests/min per process, so the five together stayed under the free 15/min.
+- No NVIDIA key was set, so Nemotron was skipped in every chain, and DeepSeek had no balance (402). In practice the Developer chain was `gpt-oss-120b` alone and the QA chain Gemini alone. Every row was checked: Developer `gpt-oss-120b` and QA Gemini in every run that reached them; Analyst `gpt-oss-20b` (134 runs) or Gemini (61). Two F-see rows from 4 Dec whose QA had fallen back to Nemotron were removed and run again.
+- One key reached Groq's 200K tokens/day; the runner stopped without writing a row (§9.6) and the last 7 runs of that process were finished with another key.
+
+| Config | Runs | Aborted | Pass every hidden test (mean ± std over reps) | Wilson 95% | Hidden tests passed | Own pass | Self-deception | Fix rounds | Tokens / run | Time / run |
+|---|---|---|---|---|---|---|---|---|---|---|
+| B0 | 60 | 0 | 97% ± 3 | 89–99% | 99.8% | — | — | 0.00 | 1,160 | 4 s |
+| B1 | 60 | 8 | 87% ± 3 | 76–93% | 89.7% | 87% | 4% | 0.17 | 2,902 | 14 s |
+| F-noex | 60 | 4 | 92% ± 8 | 82–96% | 93.2% | 88% | 2% | 0.28 | 7,929 | 30 s |
+| F-see | 60 | 6 | 87% ± 3 | 76–93% | 89.7% | 82% | 2% | 0.32 | 9,380 | 34 s |
+| F | 60 | 6 | 90% ± 10 | 80–95% | 91.6% | 88% | 2% | 0.10 | 6,879 | 21 s |
+
+- **Success criterion 1 (§1.3, ≥ 80%)** is met by every configuration; F reaches 90% ± 10.
+- **Success criterion 2 (full system better than a single call) is not met:** B0 scores highest. The tasks are easy for `gpt-oss-120b` (ceiling effect): without the aborted runs every configuration is at 96–98%.
+- **The losses are mostly aborts** (24 of 300): 15 invalid outputs after the repair call (9 Analyst `Spec`, 6 Developer or solo agent) and 9 `all_models_failed` where Groq answered 400 "Failed to generate JSON" and no fallback was left (DeepSeek 402, Nemotron without key). B0 makes a single call; the multi-call configurations have more chances to meet a malformed answer. A working fallback would likely remove part of these aborts; this is the main limitation of the run.
+- **F vs F-see (§2 item 1):** F is better on 7 tasks, F-see on 3, 10 ties; sign test p = 0.34. The direction agrees with the thesis, but with 20 tasks it is not significant. F-see has the lowest own-pass rate (82%) and the highest token use.
+- **Example tests (F vs F-noex):** no measurable difference (3 vs 4 tasks, p = 1.0). B1 vs B0: B0 better on 6 tasks, B1 on none (p = 0.03), again through B1's aborts.
+- **Self-deception:** 5 runs reported a pass but failed a hidden test (B1 019 twice, F 012, F-noex 003, F-see 003), 2–4% per configuration. 3 tests were marked `contested`.
+- To separate the configurations, Phase 7 can use harder tasks or a weaker Developer model, address the Analyst `Spec` failures in the prompt, and repeat the run with a working Developer fallback.
+
 ---
 
 ## 16. Development plan
@@ -1224,7 +1258,7 @@ With AI assistance each phase will probably take less time than estimated. **Exi
 | **6a. Benchmark tasks** | Weeks 1–3 (parallel) | **A** | 20 tasks in the §15.1 format (`task.yaml`, `hidden_test.py`, `reference.py`, `mutants/`); first the 6 tournament tasks (2 easy, 2 medium, 2 hard, 3 mutants each), then the **real tournament run and the model choice per role** (moved here from Phase 3), then the other 14 tasks. *6 tournament tasks, human review, tournament run and model choice done 28 Nov 2026 (§9.5); the other 14 tasks are next* | `python -m devteam.bench.tasks check` passes: every hidden test passes 100% against the reference solution and every mutant fails at least one hidden test; tournament table produced (`benchmark/results/tournament.csv`) and the winners written to `config.yaml` |
 | **3. Real agents** | Weeks 2–3 (≤ 10 Dec) | **B** | Model factory, rate limiter and quota tracking; **model probe + tournament code** (§9.5); prompts; structured output + repair | Probe run and `structured_method` fixed per model; 5 simple tasks run end to end; token usage is logged; tournament code tested on a fixture task. *The real tournament run and the model choice per role moved to Phase 6a (decision of 28 Nov 2026), because they need the 6 benchmark tasks; until then the §9.4 assignment stays* |
 | **4. CLI + persistence** ✅ | Week 3 | **A** | `typer` commands, SQLite checkpoint, spec approval via `interrupt`, output folder and zip | Ready for daily use: `devteam run "..."` does the whole job |
-| **6b. Benchmark run** | Weeks 3–4 (starts 15 Dec at the latest) | **A** | `run_bench.py`, 5 configurations × 3 repetitions | Results table and chart with error bars ready |
+| **6b. Benchmark run** ✅ | Weeks 3–4 (starts 15 Dec at the latest) | **A** | `run_bench.py`, 5 configurations × 3 repetitions. *Done 5 Dec 2026: 300 runs, results in §15.6* | Results table and chart with error bars ready |
 | **5. Streamlit** | Weeks 3–4 | **B** | All panels in §10.2 (synchronous streaming model). *5a (main page: request, approval, timeline, verification, result) and 5b (Diff and Prompts tabs, LLM call log, History page) done 28 Nov 2026* | The demo scenario (§18) can be played through the UI without interruption |
 | **7. Polish** | Week 4 (≤ 22 Dec) | Both | README (setup and architecture), prompt improvements (based on benchmark failures), demo rehearsal, report | Someone following the README on a clean machine gets the system running in 15 minutes |
 
@@ -1287,7 +1321,7 @@ With AI assistance each phase will probably take less time than estimated. **Exi
 | Is `mypy --strict` blocking? | Yes | Phase 3; if it causes needless loops, only `--disallow-untyped-defs` |
 | Is spec approval on by default? | On (turned off with `--yes` in the CLI) | — |
 | Will a paid model be used? | No | Only for the Developer role if the tournament shows a gap of ≥ 10 points on hidden tests with non-overlapping spread ranges (first candidate DeepSeek V4 Flash, then Claude Sonnet 5.5). *Tournament of 28 Nov 2026: DeepSeek V4 Flash and the free `gpt-oss-120b` both 100% ± 0, no gap; DeepSeek stays the first Developer fallback for capacity (§15.4). Claude was not tested (no key)* |
-| Benchmark repetitions | 3 | At the start of Phase 6b, depending on quota (at least 2) |
+| Benchmark repetitions | 3 | Settled in Phase 6b (5 Dec 2026): 3 repetitions, 300 runs (§15.6) |
 | UI | Streamlit, synchronous streaming | Settled (§10.3) |
 
 ---
