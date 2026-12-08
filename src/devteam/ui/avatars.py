@@ -1,9 +1,9 @@
-"""Small round pictures next to the steps of the feed (UI_DESIGN.md §6.2): the agent's
+"""Small round pictures next to the steps of the feed: the agent's
 avatar, or the project logo for steps that are not an agent (verification, result).
 Drawn with Pillow, so the page shows them with plain `st.image`.
 
 Plain functions: a file in, PNG bytes out. A missing or broken file gives None; the page
-then shows the role's initial (§6.4).
+then shows the role's initial.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from PIL import Image, ImageDraw
 
 from devteam.ui import theme
 
-NEUTRAL_RING: Final = theme.LIGHT.border  # never a state color (§6.4 rule 5)
+NEUTRAL_RING: Final = theme.LIGHT.border  # never a state color
 
 # Step group (panels.GROUPS) -> picture: agents get their avatar, the rest the logo.
 AGENT_GROUPS: Final = ("analyst", "developer", "qa")
@@ -56,6 +56,6 @@ def round_png(path: Path, *, size: int = 128, ring: str | None = None, ring_widt
 
 def step_png(path: Path) -> bytes | None:
     """Small picture next to a step: always the neutral ring, whatever the step's state
-    (the step's own icon shows that, §6.4 rule 5)."""
+    (the step's own icon shows that)."""
     return round_png(path, size=64, ring=NEUTRAL_RING, ring_width=3,
                      backdrop=theme.LIGHT.card)

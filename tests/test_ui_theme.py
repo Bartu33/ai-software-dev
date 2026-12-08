@@ -1,6 +1,5 @@
-"""Design tokens (UI_DESIGN.md §4, §5.9, §5.15): contrast in both palettes, one color and
-icon per state, the main (light) theme in .streamlit/config.toml, and the dark palette
-drawing the original graph."""
+"""Design tokens: contrast in both palettes, one color and icon per state, the light
+theme in .streamlit/config.toml, and the graph colors of each palette."""
 
 from __future__ import annotations
 
@@ -105,11 +104,12 @@ def test_css_declares_the_tokens(palette: theme.Palette) -> None:
     assert css.startswith("<style>") and css.endswith("</style>")
     for name, value in theme.variables(palette).items():
         assert f"{name}: {value};" in css
-    assert "opacity: 0.7" not in css  # muted text has a color of its own (§5.15)
+    assert "opacity: 0.7" not in css  # muted text has a color of its own
 
 
-def test_dark_palette_draws_the_original_graph(tmp_path: Path) -> None:
-    """The first UI's DOT, byte for byte: only the main theme's colors changed (§12.7)."""
+def test_graph_colors_of_each_palette(tmp_path: Path) -> None:
+    """Dark palette: solid state fills and no node outlines. Light palette: an outline
+    in the state's color."""
     settings = Settings.model_validate({"output": {"runs_dir": str(tmp_path / "runs")}})
     topo = graph_view.topology(build_graph(fake_deps(settings)).get_graph())
     dot = graph_view.to_dot(topo, {"analyst": "done", "spec_review": "awaiting"},

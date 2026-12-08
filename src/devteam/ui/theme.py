@@ -1,8 +1,8 @@
-"""Design tokens of the Streamlit pages (UI_DESIGN.md §4): one place for colors, type,
+"""Design tokens of the Streamlit pages: one place for colors, type,
 spacing, radii, motion and icons.
 
-Plain data and functions, no Streamlit import, so the tokens can be tested. Two palettes
-(§5.9): LIGHT is the main theme (.streamlit/config.toml), DARK the alternative. The page
+Plain data and functions, no Streamlit import, so the tokens can be tested. Two palettes:
+LIGHT is the main theme (.streamlit/config.toml), DARK the alternative. The page
 asks Streamlit which one is active (`palette_for`) and adds `css(palette)` once; the
 graph, badges, step feed, progress row and agent cards read the same palette. One state
 has one color and one icon everywhere.
@@ -13,7 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Final
 
-# --- base state colors: the same hue in both palettes (UI_DESIGN.md §4.1, §5.8) ------
+# --- base state colors: the same hue in both palettes ------
 
 PENDING: Final = "#3a3f4b"
 RUNNING: Final = "#2f6fde"
@@ -100,7 +100,7 @@ LIGHT: Final = Palette(
     logo="logo_blue.png",
 )
 
-# The original dark look, kept as the alternative theme (values of the first UI).
+# Dark palette: the alternative theme; solid node fills, no node outlines.
 DARK: Final = Palette(
     name="dark",
     bg="#14161c",
@@ -197,7 +197,7 @@ RADIUS: Final = {"sm": "6px", "md": "10px", "lg": "14px", "full": "999px"}
 MOTION: Final = {"fast": "120ms", "base": "200ms"}
 AVATAR: Final = {"lg": "52px", "ring": "3px"}
 
-# Column ratios of the page (UI_DESIGN.md §5.3).
+# Column ratios of the page.
 MAIN_SPLIT: Final = (1, 2)
 METRIC_ROW: Final = (1, 1, 1, 3)
 RESULT_ROW: Final = (1, 1, 1, 1, 2)
@@ -230,10 +230,9 @@ def variables(palette: Palette = DEFAULT) -> dict[str, str]:
     return {f"--dt-{k}": v for k, v in names.items()}
 
 
-# Rules of our own `dt-` classes, and of containers we gave a key (Streamlit adds the
-# class `st-key-<key>` for styling). Of Streamlit's internals only the page width, the
-# ARIA role of tabs, the graph's container and the welcome note's alert are styled
-# (UI_DESIGN.md §3).
+# Rules for the `dt-` classes and for keyed containers (Streamlit adds the class
+# `st-key-<key>` to a container with a key). Of Streamlit's own elements only the page
+# width, the selected tab, the graph container and the welcome note's alert are styled.
 RULES: Final = """
 [data-testid="stMainBlockContainer"] { max-width: 1500px; padding-top: 2rem; }
 /* keyboard focus ring on clickable things; inputs keep Streamlit's own focus border */
@@ -244,7 +243,7 @@ a:focus-visible, button:focus-visible, summary:focus-visible, [role="tab"]:focus
 /* cards: bordered containers keyed dt_card_* are white on the gray page */
 [class*="st-key-dt_card"] { background: var(--dt-card); box-shadow: var(--dt-shadow); }
 
-/* welcome card (§5.18): centered, the sidebar hint reads as plain text */
+/* welcome card: centered, the sidebar hint reads as plain text */
 .dt-welcome-head, .dt-welcome-team, .dt-welcome-try { text-align: center; }
 .dt-welcome-logo { width: 56px; height: 56px; margin: var(--dt-space-3) auto var(--dt-space-3);
   display: block; }
@@ -266,7 +265,7 @@ a:focus-visible, button:focus-visible, summary:focus-visible, [role="tab"]:focus
 .st-key-dt_examples { margin-bottom: var(--dt-space-3); }
 .st-key-dt_examples button { border-radius: var(--dt-radius-full); }
 
-/* page header and section headings (§5.2) */
+/* page header and section headings */
 .dt-page-title { font-size: var(--dt-font-size-2xl); font-weight: 700;
   line-height: var(--dt-leading-tight); letter-spacing: -0.01em; margin: 0; }
 .dt-page-sub { color: var(--dt-text-muted); font-size: var(--dt-font-size-sm);
@@ -351,7 +350,7 @@ a:focus-visible, button:focus-visible, summary:focus-visible, [role="tab"]:focus
 .dt-step--error { color: var(--dt-tint-red-text); font-weight: 600; }
 .dt-step--error .dt-step-icon { background: var(--dt-tint-red-bg); }
 
-/* graph card: title on the left, legend chips on the right (§12.3) */
+/* graph card: title on the left, legend chips on the right */
 .dt-card-head { display: flex; flex-wrap: wrap; align-items: center;
   justify-content: space-between; gap: var(--dt-space-2) var(--dt-space-4); }
 @media (min-width: 1200px) { [data-testid="stGraphVizChart"] { min-height: 190px; } }
@@ -383,7 +382,7 @@ a:focus-visible, button:focus-visible, summary:focus-visible, [role="tab"]:focus
 .dt-sr { position: absolute; width: 1px; height: 1px; overflow: hidden;
   clip: rect(0 0 0 0); white-space: nowrap; }
 
-/* motion (§5.16): short, CSS only, off for prefers-reduced-motion */
+/* motion: short, CSS only, off for prefers-reduced-motion */
 @keyframes dt-breathe {
   0%, 100% { box-shadow: 0 0 0 0 rgba(47, 111, 222, 0.45); }
   50% { box-shadow: 0 0 0 5px rgba(47, 111, 222, 0); }
@@ -396,7 +395,7 @@ a:focus-visible, button:focus-visible, summary:focus-visible, [role="tab"]:focus
     transition: none !important; }
 }
 
-/* narrow screens (§5.4): smaller cards, the graph scrolls sideways instead of shrinking */
+/* narrow screens: smaller cards, the graph scrolls sideways instead of shrinking */
 @media (max-width: 1199px) {
   .dt-team { flex-basis: 100%; }
   .dt-agent { flex-basis: 120px; min-width: 120px; flex-direction: column;

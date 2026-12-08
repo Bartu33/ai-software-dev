@@ -41,7 +41,7 @@ from devteam.ui import (
 
 STAGE_ICONS = theme.STAGE_ICONS
 REQUEST_PREVIEW = 120
-REQUEST_KEY = "ui_request"  # UI-only state (§1.3): the request box, filled by an example
+REQUEST_KEY = "ui_request"  # UI-only state: the request box, filled by an example
 ASSETS = Path(__file__).resolve().parent / "assets"
 AVATARS = ASSETS / "avatars"
 AVATAR_PIXELS = 112  # twice the drawn size, for sharp edges on HiDPI screens
@@ -54,7 +54,7 @@ def get_session(config: str) -> Session:
 
 
 def _png_uri(path: Path, pixels: int) -> str | None:
-    """A PNG as a small data URI, or None when the file is missing or broken (§6.4)."""
+    """A PNG as a small data URI, or None when the file is missing or broken."""
     from PIL import Image
 
     try:
@@ -166,7 +166,7 @@ def page_palette() -> theme.Palette:
 def draw_strip(slot: Any, values: dict[str, Any], *, phase: str, live: bool,
                run_id: str | None, session: Session,
                states: dict[str, graph_view.NodeState]) -> None:
-    """Summary card: run badge, metrics and the agent cards (§6)."""
+    """Summary card: run badge, metrics and the agent cards."""
     # while streaming, the stored time is the one of an earlier part only
     duration = duration_of(run_id, None if live else session)
     info = layout.summary(values, phase=phase, live=live, duration_s=duration)

@@ -1,4 +1,4 @@
-"""Team strip (UI_DESIGN.md §6, §12.6): card states come from the graph's node states."""
+"""Team strip: card states come from the graph's node states."""
 
 from __future__ import annotations
 
@@ -98,7 +98,7 @@ def test_metrics_html_keeps_the_strip_metrics() -> None:
     assert layout.hint_html("<x>") == '<div class="dt-hint" role="status">&lt;x&gt;</div>'
 
 
-# --- progress row (§5.12) ------------------------------------------------------------
+# --- progress row ------------------------------------------------------------
 
 
 def test_progress_follows_the_node_states() -> None:

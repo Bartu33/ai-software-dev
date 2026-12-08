@@ -1,4 +1,4 @@
-"""Welcome, empty and error states of the page (UI_DESIGN.md §5.18)."""
+"""Welcome, empty and error states of the page."""
 
 from __future__ import annotations
 

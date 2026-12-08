@@ -29,7 +29,7 @@ def main() -> None:
                        page_icon=str(icon) if icon.is_file() else None)
     palette = theme.palette_for(st.get_option("theme.base"))  # the theme in config.toml
     st.markdown(theme.css(palette), unsafe_allow_html=True)
-    if (logo := LOGO / palette.logo).is_file():  # a missing file is no error (§6.4)
+    if (logo := LOGO / palette.logo).is_file():  # a missing file is no error
         st.logo(str(logo), size="large")
     pages = [
         st.Page(RUN_PAGE, title="Run", icon=":material/play_circle:", default=True),

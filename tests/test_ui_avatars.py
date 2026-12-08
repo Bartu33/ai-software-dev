@@ -1,4 +1,4 @@
-"""Pictures next to the steps of the feed (UI_DESIGN.md §6.2, §6.4)."""
+"""Pictures next to the steps of the feed."""
 
 from __future__ import annotations
 

@@ -1,7 +1,7 @@
-"""Team strip (UI_DESIGN.md §6): one card per LLM agent with its avatar, state and model.
+"""Team strip: one card per LLM agent with its avatar, state and model.
 
 The state of a card is read from `graph_view.node_states()`, grouped by role; nothing is
-worked out a second time, so the graph and the cards cannot disagree (§12.6). Plain data
+worked out a second time, so the graph and the cards cannot disagree. Plain data
 in, HTML out: the page only loads the avatar files and draws the result.
 """
 
@@ -27,7 +27,7 @@ ROLE_NODES: Final[dict[str, tuple[str, ...]]] = {
     "qa": ("qa_write", "qa_fix"),
 }
 
-# State -> what the card says. Never color alone (§5.15): an icon and a word as well.
+# State -> what the card says. Never color alone: an icon and a word as well.
 STATUS_TEXT: Final[dict[AgentState, str]] = {
     "pending": "Waiting",
     "running": "Working…",
@@ -91,7 +91,7 @@ def cards(node_states: Mapping[str, str], usage: Sequence[Any]) -> list[AgentCar
 
 
 def _avatar(card: AgentCard, avatars: Mapping[str, str]) -> str:
-    """The picture as a data URI, or the role's initial when the file is missing (§6.4)."""
+    """The picture as a data URI, or the role's initial when the file is missing."""
     name = html.escape(card.name)
     if src := avatars.get(card.role):
         return f'<img src="{html.escape(src)}" alt="{name}" width="56" height="56">'

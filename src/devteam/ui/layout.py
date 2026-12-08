@@ -39,7 +39,7 @@ def one_line(text: str, limit: int = STEP_LINE_LIMIT) -> str:
 
 
 def heading_html(title: str, level: int = 3) -> str:
-    """A section heading of the page (§5.2): level 3 for a region, 4 inside a tab."""
+    """A section heading of the page: level 3 for a region, 4 inside a tab."""
     css_class = "dt-h" if level <= 3 else "dt-h4"
     return (f'<div class="{css_class}" role="heading" aria-level="{level}">'
             f"{html.escape(title)}</div>")
@@ -145,7 +145,7 @@ def top_html(info: Summary, team_html: str) -> str:
     return f'<div class="dt-top">{metrics_html(info)}{team_html}</div>'
 
 
-# Shown under the summary card while a run streams (§5.6).
+# Shown under the summary card while a run streams.
 LIVE_HINT: Final = ("Working. Clicking anything on the page stops the stream; "
                     "Continue picks it up where it stopped.")
 
@@ -154,7 +154,7 @@ def hint_html(text: str) -> str:
     return f'<div class="dt-hint" role="status">{html.escape(text)}</div>'
 
 
-# --- progress row (§5.12) --------------------------------------------------------------
+# --- progress row --------------------------------------------------------------
 
 StageState = Literal["pending", "running", "done", "error", "awaiting"]
 
@@ -186,7 +186,7 @@ class ProgressStep:
 
 
 def stage_state(stage: FlowStage, node_states: Mapping[str, str]) -> StageState:
-    """Read from `graph_view.node_states()`; no state of its own (§12.6)."""
+    """Read from `graph_view.node_states()`; no state of its own."""
     states = [node_states.get(n) for n in (*stage.required, *stage.optional)]
     for state in ("running", "awaiting", "error"):
         if state in states:
@@ -321,7 +321,7 @@ def steps(events: Sequence[Event | Mapping[str, Any]], values: Mapping[str, Any]
     return result
 
 
-# --- graph legend (§12.3) -----------------------------------------------------------
+# --- graph legend -----------------------------------------------------------
 
 LEGEND: Final[tuple[tuple[str, str], ...]] = (
     ("pending", "Waiting"),
@@ -352,7 +352,7 @@ def graph_head_html() -> str:
             f"{legend_html()}</div>")
 
 
-# --- page header (§5.2) ---------------------------------------------------------------
+# --- page header ---------------------------------------------------------------
 
 PHASE_NOTES: Final[dict[str, str]] = {
     "live": "updates live as each step finishes",
@@ -387,7 +387,7 @@ def run_header_html(values: Mapping[str, Any], *, phase: str) -> str:
     return page_header_html(run_title(values), " · ".join(parts))
 
 
-# --- empty, error and welcome states (§5.18) -----------------------------------------
+# --- empty, error and welcome states -----------------------------------------
 
 # What an empty tab shows: what will appear there, and when.
 EMPTY_STATES: Final[dict[str, str]] = {
