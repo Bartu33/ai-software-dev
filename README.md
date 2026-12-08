@@ -146,8 +146,10 @@ Continue button. Runs are the same as on the command line: they are stored under
 and `python -m devteam history` / `resume` see them. The **History** page (sidebar menu) lists
 the same runs as `devteam history` in a table (id, time, status, rounds, tokens, time,
 request, models) with a status filter; "Open" shows the chosen run on the Run page
-(`?run=<run_id>`). `DEVTEAM_CONFIG` selects another `config.yaml`; the dark theme is in
-`.streamlit/config.toml`.
+(`?run=<run_id>`). `DEVTEAM_CONFIG` selects another `config.yaml`. The page opens in the
+light theme of `.streamlit/config.toml`; colors, spacing and icons come from
+`src/devteam/ui/theme.py`, which also writes that file (`theme.config_toml()`, and
+`theme.config_toml(theme.DARK)` for the dark alternative).
 
 ## Development
 

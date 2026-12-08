@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+from typing import Any
 
 import streamlit as st
 
@@ -18,6 +19,12 @@ def main() -> None:
     settings = load_settings(os.environ.get("DEVTEAM_CONFIG", "config.yaml"))
     runs = RunStore(settings.output.runs_dir).list_runs()
     st.title("Run history")
+    # a white card on the gray page, like the Run page (key -> class st-key-dt_card_*)
+    with st.container(border=True, key="dt_card_history"):
+        draw(runs)
+
+
+def draw(runs: list[dict[str, Any]]) -> None:
     if not runs:
         st.info("No runs yet. Start one on the Run page.")
         return

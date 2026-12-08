@@ -8,26 +8,29 @@ Pages: Run (`app/run.py`: request, spec approval, live graph, workspace tabs) an
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import streamlit as st
 
-# Keeps lines readable on wide screens; the theme itself is in .streamlit/config.toml.
-STYLE = """<style>
-[data-testid="stMainBlockContainer"] { max-width: 1500px; padding-top: 2rem; }
-.dt-strip { display: flex; flex-wrap: wrap; gap: 0.6rem 3rem; align-items: flex-start; }
-.dt-metrics { display: flex; flex-wrap: wrap; gap: 0.6rem 2.2rem; }
-.dt-label, .dt-note { font-size: 0.8rem; opacity: 0.7; }
-.dt-value { font-size: 1.6rem; line-height: 1.2; white-space: nowrap; }
-.dt-models { font-size: 0.9rem; line-height: 1.5; overflow-wrap: anywhere; }
-.dt-role { opacity: 0.7; }
-</style>"""
+from devteam.ui import theme
 
+# Token variables and the `dt-` rules (devteam.ui.theme) of the main theme; the Streamlit
+# theme itself is in .streamlit/config.toml.
+STYLE = theme.css()
+
+LOGO = Path(__file__).resolve().parent / "assets" / "logo"
 RUN_PAGE = "run.py"
 HISTORY_PAGE = "history.py"
 
 
 def main() -> None:
-    st.set_page_config(page_title="ai-software-dev", layout="wide")
-    st.markdown(STYLE, unsafe_allow_html=True)
+    icon = LOGO / "logo_blue.png"
+    st.set_page_config(page_title="ai-software-dev", layout="wide",
+                       page_icon=str(icon) if icon.is_file() else None)
+    palette = theme.palette_for(st.get_option("theme.base"))  # the theme in config.toml
+    st.markdown(theme.css(palette), unsafe_allow_html=True)
+    if (logo := LOGO / palette.logo).is_file():  # a missing file is no error (§6.4)
+        st.logo(str(logo), size="large")
     pages = [
         st.Page(RUN_PAGE, title="Run", icon=":material/play_circle:", default=True),
         st.Page(HISTORY_PAGE, title="History", icon=":material/history:",

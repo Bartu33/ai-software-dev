@@ -11,7 +11,7 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
-from typing import Any, Final, Literal, cast
+from typing import Any, Final, Literal, cast, get_args
 
 from langchain_core.runnables.graph import Graph
 
@@ -24,6 +24,7 @@ from devteam.graph import (
 )
 from devteam.routing import evaluate
 from devteam.state import DevState, Event
+from devteam.ui import theme
 
 NodeState = Literal["pending", "running", "done", "error", "awaiting"]
 
@@ -42,13 +43,9 @@ NODE_LABELS: Final[dict[str, str]] = {
     "finalize": "Finalize",
 }
 
-# fill, font color; readable on the dark theme
+# fill, font color of the main theme. The values live in `theme`.
 NODE_COLORS: Final[dict[NodeState, tuple[str, str]]] = {
-    "pending": ("#3a3f4b", "#c9ccd3"),
-    "running": ("#2f6fde", "#ffffff"),
-    "done": ("#1f8a4c", "#ffffff"),
-    "error": ("#c0392b", "#ffffff"),
-    "awaiting": ("#e0b100", "#1b1b1b"),
+    state: theme.STATE_COLORS[state] for state in get_args(NodeState)
 }
 
 # Edges the router takes back into the loop, with the word their counter uses.
@@ -205,40 +202,57 @@ def _quote(text: str) -> str:
 
 # Edge looks by kind: the happy path stands out, unused early exits stay in the
 # background and get the normal loop look once a run took them.
-EDGE_STYLES: Final[dict[str, str]] = {
-    "main": 'color="#b9bdc8", penwidth=1.6',
-    "loop": 'style=dashed, color="#7a8091", penwidth=1.0',
-    "loop_used": 'style=dashed, color="#d6d8de", penwidth=1.4',
-    "exit": 'style=dashed, color="#454a56", penwidth=0.6, arrowsize=0.4, constraint=false',
-    "exit_used": 'style=dashed, color="#7a8091", penwidth=1.0, constraint=false',
-}
-LABEL_BG: Final = "#1e2129"  # the theme's secondary background, so lines do not cross it
+def edge_styles(palette: theme.Palette = theme.DEFAULT) -> dict[str, str]:
+    p = palette
+    return {
+        "main": f'color="{p.edge_main}", penwidth=1.6',
+        "loop": f'style=dashed, color="{p.edge_loop}", penwidth=1.0',
+        "loop_used": f'style=dashed, color="{p.edge_loop_used}", penwidth=1.4',
+        "exit": f'style=dashed, color="{p.edge_exit}", penwidth=0.6, arrowsize=0.4, '
+                "constraint=false",
+        "exit_used": f'style=dashed, color="{p.edge_loop}", penwidth=1.0, constraint=false',
+    }
 
 
-def _loop_label(word: str, count: int) -> str:
+EDGE_STYLES: Final[dict[str, str]] = edge_styles()
+LABEL_BG: Final = theme.DEFAULT.label_bg  # the page background, so lines do not cross it
+
+
+def _loop_label(word: str, count: int, palette: theme.Palette = theme.DEFAULT) -> str:
     # An HTML label with a background box stays readable where the back edges cross.
-    return (f'label=<<table border="0" cellborder="0" cellpadding="2" bgcolor="{LABEL_BG}">'
-            f'<tr><td><font color="#ffffff" point-size="10">{word} {TIMES}{count}</font>'
-            "</td></tr></table>>")
+    return (f'label=<<table border="0" cellborder="0" cellpadding="2" '
+            f'bgcolor="{palette.label_bg}">'
+            f'<tr><td><font color="{palette.label_text}" point-size="10">{word} '
+            f"{TIMES}{count}</font></td></tr></table>>")
 
 
 def _edge_attrs(edge: Edge, counts: Mapping[tuple[str, str], int],
-                used: frozenset[tuple[str, str]]) -> str:
+                used: frozenset[tuple[str, str]],
+                palette: theme.Palette = theme.DEFAULT) -> str:
     key = (edge.source, edge.target)
     kind = edge_kind(edge)
+    styles = edge_styles(palette)
     if kind == "main":
-        return EDGE_STYLES["main"]
+        return styles["main"]
     if kind == "exit":  # never labelled
-        return EDGE_STYLES["exit_used" if key in used else "exit"]
+        return styles["exit_used" if key in used else "exit"]
     if count := counts.get(key, 0):
-        return f'{EDGE_STYLES["loop_used"]}, {_loop_label(LOOP_LABELS[key], count)}'
-    return EDGE_STYLES["loop_used" if key in used else "loop"]
+        return f'{styles["loop_used"]}, {_loop_label(LOOP_LABELS[key], count, palette)}'
+    return styles["loop_used" if key in used else "loop"]
+
+
+def _outline(color: theme.StateColor) -> str:
+    """Node outline of a palette with borders; nothing for one without (dark)."""
+    return f', color="{color.border}", penwidth=1.2' if color.border else ""
 
 
 def to_dot(topo: Topology, states: Mapping[str, NodeState],
            counts: Mapping[tuple[str, str], int],
-           used: frozenset[tuple[str, str]] = frozenset()) -> str:
-    """`counts` from `edge_counts`, `used` from `used_edges`."""
+           used: frozenset[tuple[str, str]] = frozenset(),
+           *, palette: theme.Palette | None = None) -> str:
+    """`counts` from `edge_counts`, `used` from `used_edges`; `palette` is the page's
+    theme (the main one when left out)."""
+    pal = palette or theme.DEFAULT
     lines = [
         "digraph run {",
         '  graph [rankdir=LR, bgcolor="transparent", nodesep=0.25, ranksep=0.35, '
@@ -248,16 +262,16 @@ def to_dot(topo: Topology, states: Mapping[str, NodeState],
         '  edge [fontname="Helvetica", fontsize=10, arrowsize=0.6];',
     ]
     for node in topo.nodes:
-        fill, font = NODE_COLORS[states.get(node, "pending")]
+        color = pal.states[states.get(node, "pending")]
         if node in (START, END):
             lines.append(f'  {_quote(node)} [shape=circle, label="", width=0.14, '
-                         f'fillcolor="{fill}"];')
+                         f'fillcolor="{color.fill}"{_outline(color)}];')
         else:
             label = NODE_LABELS.get(node, node)
-            lines.append(f'  {_quote(node)} [label={_quote(label)}, fillcolor="{fill}", '
-                         f'fontcolor="{font}"];')
+            lines.append(f'  {_quote(node)} [label={_quote(label)}, fillcolor="{color.fill}", '
+                         f'fontcolor="{color.text}"{_outline(color)}];')
     for edge in topo.edges:
-        attrs = _edge_attrs(edge, counts, used)
+        attrs = _edge_attrs(edge, counts, used, pal)
         lines.append(f"  {_quote(edge.source)} -> {_quote(edge.target)} [{attrs}];")
     lines.append("}")
     return "\n".join(lines)
