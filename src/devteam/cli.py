@@ -409,6 +409,18 @@ def sandbox_check(config: ConfigOpt = "config.yaml") -> None:
     _delegate(sandbox.main, ["check", "--config", config])
 
 
+@sandbox_app.command("demo", context_settings=PASSTHROUGH)
+def sandbox_demo(ctx: typer.Context) -> None:
+    """Run bad programs (endless loop, network, rm -rf /, ...) live in the sandbox.
+
+    Arguments: program names (default: infinite_loop network delete_everything), --all,
+    --config. See `python -m devteam sandbox demo --help`.
+    """
+    from devteam.execution import demo
+
+    _delegate(demo.main, ctx.args)
+
+
 @models_app.command("ping")
 def models_ping() -> None:
     """Send one short request to every provider that has an API key."""

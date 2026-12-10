@@ -1,0 +1,52 @@
+# Quality gate on GitHub (design §14, §17): the same checks as pre-commit, plus the whole
+# test suite with the sandbox acceptance tests (§8.5) in the real Docker sandbox.
+# No API keys are used: every LLM test runs on fake models.
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: ruff
+        run: python -m ruff check src tests app tools
+
+      - name: mypy --strict
+        run: |
+          python -m mypy
+          python -m mypy app
+
+      - name: Build the sandbox image
+        run: python -m devteam.execution.sandbox build
+
+      # Fails the job if Docker or the image is missing, so the Docker tests below cannot
+      # pass by being skipped.
+      - name: Check the sandbox
+        run: python -m devteam.execution.sandbox check
+
+      - name: pytest (including the sandbox acceptance tests)
+        run: python -m pytest -q -rs

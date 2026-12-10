@@ -1,13 +1,16 @@
 """Shared flow of the LLM agents (design §4, §9.8).
 
 load prompt -> build messages -> role chain (`ModelFactory.structured`) -> validate the
-parsed value -> at most ONE repair call -> `AgentResult`.
+parsed value -> at most ONE repair call per model -> `AgentResult`.
 
 A repair is triggered by a parsing error, a Pydantic validation error, a code field that
 does not parse, or an agent-specific check. The repair message carries the problems and
-the model's previous answer. If the repaired answer is still invalid, `AgentOutputError`
-is raised and the node aborts the run; there is no repair loop. Every call, the repair
-included, is counted in the run's usage.
+the model's previous answer. If the repaired answer is still invalid, that model is
+dropped and the next model of the role's chain starts again from the original messages
+(it does not see the rejected answers), again with at most one repair. When no model is
+left, `AgentOutputError` is raised and the node aborts the run. There is no repair loop on
+one model; the number of models bounds the calls, and the run's token budget still
+applies. Every call, the repairs included, is counted in the run's usage.
 """
 
 from __future__ import annotations
@@ -153,13 +156,16 @@ class LLMAgent:
         *,
         fix_mode: bool = False,
     ) -> AgentResult[T]:
-        chain = self.factory.structured(self.role, schema, self.runs.current(), fix_mode=fix_mode)
+        run = self.runs.current()
+        chain = self.factory.structured(self.role, schema, run, fix_mode=fix_mode)
         usage: list[Usage] = []
+        families_before = run.families(self.role)  # kept: earlier calls of the run used them
+        dropped: list[str] = []  # models whose answer stayed invalid after their repair
 
         def call(kind: CallKind, sent: list[BaseMessage]) -> tuple[ChainResult, T | None, str]:
             start = time.monotonic()
             try:
-                result = chain.invoke(sent)
+                result = chain.invoke(sent, skip=dropped)
             except Exception as exc:  # no model answered, or the budget ran out
                 self._log(kind, sent, schema, fix_mode, time.monotonic() - start, error=exc)
                 raise
@@ -170,15 +176,26 @@ class LLMAgent:
             return result, output, problems
 
         try:
-            first, output, problems = call("first", list(messages))
-            if output is not None:
-                return AgentResult(output, usage)
+            while True:
+                first, output, problems = call("first", list(messages))
+                if output is not None:
+                    return AgentResult(output, usage)
 
-            log.info("%s: answer rejected, sending one repair call: %s", self.role, problems)
-            repair = [*messages, repair_message(answer_text(first.value), problems)]
-            _, output, problems = call("repair", repair)
-            if output is not None:
-                return AgentResult(output, usage)
+                log.info("%s: answer rejected, sending one repair call: %s", self.role, problems)
+                repair = [*messages, repair_message(answer_text(first.value), problems)]
+                second, output, problems = call("repair", repair)
+                if output is not None:
+                    return AgentResult(output, usage)
+
+                for spec in (first.spec, second.spec):
+                    if spec.key not in dropped:
+                        dropped.append(spec.key)
+                        if spec.family not in families_before:
+                            run.forget_family(self.role, spec.family)
+                if not set(chain.keys()) - set(dropped):
+                    break
+                log.warning("%s: %s still invalid after the repair call, trying the next model",
+                            self.role, second.spec.key)
         except (BudgetExceeded, AllModelsFailed) as exc:
             exc.usage[:0] = usage  # keep the calls that succeeded before the failure
             raise

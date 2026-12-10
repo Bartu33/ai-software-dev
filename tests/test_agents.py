@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from devteam.agents.analyst import check_spec, same_signature
@@ -13,8 +15,15 @@ from devteam.llm.factory import AllModelsFailed
 from devteam.llm.runs import run_scope
 from devteam.llm.usage import BudgetExceeded
 from devteam.ports import DeveloperFixContext, QAFixContext
-from devteam.schemas import EXAMPLES_FILE, TESTS_FILE, CodeArtifact, Dispute, DisputeResolution
-from devteam.settings import PolicySettings
+from devteam.schemas import (
+    EXAMPLES_FILE,
+    TESTS_FILE,
+    CodeArtifact,
+    Dispute,
+    DisputeResolution,
+    Example,
+)
+from devteam.settings import PolicySettings, Settings
 from devteam.state import RoundSummary
 from devteam.testing.fakes import (
     SOLUTION_V1,
@@ -24,7 +33,7 @@ from devteam.testing.fakes import (
     sample_test_artifact,
     sample_tests,
 )
-from tests.agent_fakes import Team, agent_settings, bad, ok
+from tests.agent_fakes import FakeModel, Team, agent_settings, bad, ok
 
 SPEC = sample_spec()
 TESTS = sample_test_artifact(SPEC)
@@ -114,6 +123,69 @@ def test_failed_repair_raises_agent_output_error(role: str) -> None:
     assert len(team.model(role).inputs) == 2  # no loop: exactly one repair
 
 
+# --- next model after a failed repair (§9.8) --------------------------------------------
+
+BACKUP = "groq:dev-backup"
+
+
+def two_developer_models(dev_family: str = "d-family", qa_family: str = "q-family") -> Settings:
+    def entry(key: str, family: str) -> dict[str, object]:
+        provider, model = key.split(":", 1)
+        return {"provider": provider, "model": model, "family": family, "max_tokens": 500,
+                "temperature": 0.2}
+
+    return Settings.model_validate({"models": {
+        "analyst": [entry("groq:analyst-model", "a-family")],
+        "developer": [entry("deepseek:dev-model", dev_family), entry(BACKUP, "b-family")],
+        "qa": [entry("nvidia:qa-model", qa_family)],
+    }})
+
+
+def team_with_backup(settings: Settings, developer: list[object],
+                     backup: list[object]) -> tuple[Team, FakeModel]:
+    team = Team(settings, developer=developer)
+    team.models[BACKUP] = FakeModel(backup)
+    return team, team.models[BACKUP]
+
+
+def test_invalid_answer_after_the_repair_moves_to_the_next_model() -> None:
+    team, backup = team_with_backup(two_developer_models(), [bad(), bad()], [ok(CODE)])
+    result = team.developer.write(SPEC)
+    assert result.output == CODE
+    assert [u["model"] for u in result.usage] == [
+        "deepseek:dev-model", "deepseek:dev-model", BACKUP]
+    # The next model starts again from the original messages, without the rejected answers.
+    assert backup.inputs == [team.model("developer").inputs[0]]
+
+
+def test_every_model_invalid_raises_agent_output_error() -> None:
+    team, backup = team_with_backup(two_developer_models(), [bad(), bad()],
+                                    [bad(), bad(error="still broken")])
+    with pytest.raises(AgentOutputError, match="still broken") as info:
+        team.developer.write(SPEC)
+    assert len(info.value.usage) == 4
+    assert len(team.model("developer").inputs) == 2 and len(backup.inputs) == 2
+
+
+def test_a_dropped_models_family_is_free_for_the_partner() -> None:
+    settings = two_developer_models(dev_family="shared", qa_family="shared")
+    team, _ = team_with_backup(settings, [bad(), bad()], [ok(CODE)])
+    team.models["nvidia:qa-model"].script = [ok(TESTS)]
+    team.developer.write(SPEC)
+    assert team.qa.write(SPEC).output == TESTS  # "shared" produced nothing the run keeps
+
+
+def test_a_family_used_earlier_in_the_run_stays_taken() -> None:
+    settings = two_developer_models(dev_family="shared", qa_family="shared")
+    team, _ = team_with_backup(settings, [ok(CODE), bad(), bad()], [ok(CODE)])
+    team.models["nvidia:qa-model"].script = [ok(TESTS)]  # would answer if it were allowed
+    team.developer.write(SPEC)  # the first draft came from "shared"
+    team.developer.write(SPEC)  # this one falls back to the backup
+    with pytest.raises(AllModelsFailed, match="used by developer"):
+        team.qa.write(SPEC)
+    assert team.models["nvidia:qa-model"].inputs == []
+
+
 def test_pydantic_validation_error_triggers_repair() -> None:
     # The structured parser may hand back a dict; it is validated against the schema too.
     broken = SPEC.model_dump()
@@ -165,6 +237,19 @@ def test_analyst_prompt_asks_for_the_users_language() -> None:
     assert "same language as the request" in prompt
     # A concrete language as the example made a model answer an English request in it.
     assert "Turkish" not in prompt
+
+
+def test_analyst_prompt_examples_are_valid_example_objects() -> None:
+    # Models sent `expected` as a JSON number (`0`) instead of a string with Python source,
+    # which fails the `Spec` schema; the prompt shows the exact form, so it must be valid.
+    prompt = load_prompt("analyst").system.template
+    written = [line.strip().strip("`") for line in prompt.splitlines()
+               if line.strip().startswith('`{"call"')]
+    assert len(written) == 2
+    examples = [Example.model_validate(json.loads(line)) for line in written]
+    assert examples[0].expected == "[('a', 2)]" and examples[0].raises is None
+    assert examples[1].raises == "ValueError" and examples[1].expected is None
+    assert "Never answer with" in prompt and "the schema" in prompt
 
 
 # --- Developer --------------------------------------------------------------------------

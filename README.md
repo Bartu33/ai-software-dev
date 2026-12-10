@@ -12,12 +12,57 @@ Design document: [`docs/ai-software-dev.md`](docs/ai-software-dev.md)
 | **0. Setup** | **Done** (`requirements.txt`, `.env` keys, provider ping, pre-commit, Docker) |
 | **1. Sandbox (Docker)** | **Done** |
 | **2. Graph skeleton (fake LLM)** | **Done** |
-| 3. Real agents | 3a LLM layer, 3b agents, prompts and run aborts, 3c probe, 5 tasks end to end and tournament code done. The real tournament run and the model choice moved to 6a (it needs the benchmark tasks) |
-| 6a. Benchmark tasks | In progress: the 6 tournament tasks (2 easy, 2 medium, 2 hard, 3 mutants each) are reviewed and pass `bench.tasks check`. Tournament run (108 runs, `benchmark/results/tournament.csv`): Developer `gpt-oss-120b` (tied with `deepseek-flash` at 100% on the hidden tests), QA Gemini Flash-Lite (91% of the mutants caught); winners in `config.yaml` (design §9.4, §9.5). All 20 tasks written (7 easy, 8 medium, 5 hard; 3 mutants each) and pass `bench.tasks check`; tasks 010–020 still need the human review of their hidden tests (design §15.1) |
+| **3. Real agents** | **Done**: 3a LLM layer, 3b agents, prompts and run aborts, 3c probe, 5 tasks end to end and tournament code. The real tournament run and the model choice were done in 6a. Last probe: 10 Dec 2026 (`structured_method` per model in `config.yaml`, design §9.4) |
+| 6a. Benchmark tasks | Done except one review: the 6 tournament tasks (2 easy, 2 medium, 2 hard, 3 mutants each) are reviewed and pass `bench.tasks check`. Tournament run (108 runs, `benchmark/results/tournament.csv`): Developer `gpt-oss-120b` (tied with `deepseek-flash` at 100% on the hidden tests), QA Gemini Flash-Lite (91% of the mutants caught); winners in `config.yaml` (design §9.4, §9.5). All 20 tasks written (7 easy, 8 medium, 5 hard; 3 mutants each) and pass `bench.tasks check`; all 20 were used in the 6b run. Open: the human review of the hidden tests of tasks 010–020 (design §15.1) |
 | **4. CLI + persistence** | **Done** (`python -m devteam run / resume / history / show / sandbox / models / bench`) |
-| 5. Streamlit | Done: `streamlit run app/main.py`. 5a: summary strip, live graph, step feed, workspace tabs for spec approval, code, tests, verification and result with zip. 5b: Diff tab (changes per round), Prompts tab (full prompt and answer of every LLM call, logged under `runs/<run_id>/llm/`), History page |
+| 5. Streamlit | Done: `streamlit run app/main.py`. 5a: summary strip, live graph, step feed, workspace tabs for spec approval, code, tests, verification and result with zip. 5b: Diff tab (changes per round), Prompts tab (full prompt and answer of every LLM call, logged under `runs/<run_id>/llm/`), History page. UI revision (8 Dec 2026): light theme, welcome card, agent cards, progress row, step avatars, "Download report" in the Result tab |
 | **6b. Benchmark run** | **Done** (5 Dec 2026): 300 runs (20 tasks × 5 configurations × 3 repetitions) in `benchmark/results/bench.csv`; tables in `benchmark/results/summary.md`, chart with error bars in `benchmark/results/bench_chart.png` (`python tools/bench_report.py`). Runs passing every hidden test: B0 97%, B1 87%, F-noex 92%, F-see 87%, F 90%; F beats F-see on 7 tasks, loses on 3 (sign test p = 0.34). Results, setup and limitations in design §15.6 |
-| 7 | Not started |
+| 7. Polish | In progress: Analyst prompt, next model after an invalid answer, `sandbox demo`, CI, re-run tooling, architecture section done. **Benchmark re-run done** (10 Dec 2026): B0, B1 and F, 180 runs, no aborts (6b: 14 in the same configurations); runs passing every hidden test B0 98%, B1 100%, F 100%; F vs B0 1–0–19 (p = 1.0), so the tasks are at the ceiling. Files in `benchmark/results/rerun/`, results and limitations in design §15.7. Open: the clean-machine check, the demo rehearsal, the report |
+
+## Architecture
+
+```mermaid
+flowchart TD
+    U([Request]) --> A[Analyst<br/>LLM]
+    A --> R{Spec approval}
+    R -- revise --> A
+    R -- approve --> D[Developer: write code<br/>LLM]
+    R -- approve --> Q[QA: write tests<br/>LLM, never sees the code]
+    R -- approve --> E[Example tests<br/>generated in code]
+    D --> V
+    Q --> V
+    E --> V
+    V[Verification in Docker<br/>syntax, imports, ruff, mypy, pytest] --> X{Router<br/>plain Python}
+    X -- all passed --> F([solution.py, tests, SPEC.md, report.json])
+    X -- code error --> DF[Developer: fix] --> V
+    X -- test error or dispute --> QF[QA: fix] --> V
+    X -- "3 rounds or no progress" --> F
+```
+
+A run is a fixed LangGraph state machine (`graph.py`); no agent decides the next step.
+
+1. **Analyst** turns the one-sentence request into a `Spec`: function name and signature,
+   parameters, edge cases, 3-10 examples, assumptions, allowed imports. The user approves
+   it or asks for changes (CLI prompt or the Spec tab).
+2. **Developer** and **QA** work in parallel from the spec only. QA never sees the code
+   (`ports.py` enforces this), so the tests are an independent check. The spec's
+   examples also become `test_examples.py` without an LLM.
+3. **Verification** runs everything in a Docker container with no network, a read-only
+   root file system, memory/CPU/process limits, a non-root user and no host folder
+   (`execution/`). Stages: syntax, imports, `ruff`, `mypy --strict`, pytest.
+4. **Router** (`routing.py`) reads the report: a failing code stage goes to the Developer,
+   a broken test to QA; the Developer can dispute a test it thinks is wrong, and a test
+   whose second dispute is rejected becomes `contested` and no longer counts. At most 3
+   fix rounds, a stop when nothing improves, and the best attempt is kept.
+5. **Finalize** writes the output folder and the zip, with the token usage and the models.
+
+Every agent answers in a Pydantic schema (`schemas.py`). A broken answer gets one repair
+call; if it stays broken, the next model of that role's chain takes over. Each role has a
+chain of models from different providers (`config.yaml`), with rate limits, a daily quota
+and a token budget per run (`llm/`); the Developer and QA never use the same model family
+in one run. The CLI and the Streamlit page drive the same `session.py`, and the
+SQLite checkpoint lets a paused or interrupted run continue. The full design, the
+benchmark and its results are in [`docs/ai-software-dev.md`](docs/ai-software-dev.md).
 
 ## Setup
 
@@ -84,6 +129,7 @@ python -m devteam history                            # past runs
 python -m devteam show <run_id> --code --events      # details of one run
 python -m devteam show <run_id> --llm                # the run's LLM calls (model, method, tokens, time)
 python -m devteam sandbox build | check
+python -m devteam sandbox demo                       # bad programs live in the sandbox (--all: all nine)
 python -m devteam models ping | check | probe
 python -m devteam bench tasks check
 python -m devteam bench tournament --role developer --models deepseek:deepseek-flash --reps 3
@@ -167,7 +213,24 @@ python -m devteam.bench.tasks check                       # check the benchmark 
 python -m devteam.bench.tournament --role developer --models deepseek:deepseek-flash --reps 3
 python -m devteam.bench.run --configs F --tasks 001 002 --reps 1
 python tools/bench_report.py       # Phase 6b tables (summary.md) and chart (bench_chart.png) from bench.csv
+python tools/bench_rerun.py --dry-run   # Phase 7 re-run plan (B0, B1, F; design §15.7); without --dry-run it runs
 ```
+
+CI (`.github/workflows/ci.yml`) runs ruff, `mypy --strict`, the sandbox image build and the
+whole test suite, the Docker acceptance tests included, on every push to `main` or `dev` and
+on pull requests. It uses no API keys.
+
+`devteam sandbox demo` runs the bad programs of design §8.5 (endless loop, fork bomb, network,
+`rm -rf /`, 1 GB of memory or disk, ...) inside the real sandbox and prints for each what it
+tries, the stage that stopped it and the report line that shows why. The acceptance tests in
+`tests/test_sandbox_security.py` run the same list.
+
+`tools/bench_rerun.py` repeats the Phase 6b setup for B0, B1 and F: one process per Groq key
+(`GROQ_API_KEY_1`, `GROQ_API_KEY_2`, ... in `.env`; five keys keep each under Groq's daily
+limit), each with its own quota file and CSV under `runs/rerun/`. Started again, it continues
+where it stopped. The report goes to `benchmark/results/rerun/`; to rebuild it from the CSV
+without running anything, `python tools/bench_report.py runs/rerun/bench_1.csv --out
+benchmark/results/rerun --title "Phase 7 re-run"` (one CSV per process).
 
 `devteam.agents.smoke` is the older developer command for one run without spec approval and
 without storing anything; `python -m devteam run "..." --yes` does the same and keeps the run.
@@ -230,7 +293,7 @@ date. Rebuild it with `python -m devteam.execution.sandbox build`.
 | `app/` (outside the package) | The Streamlit app: `main.py` (entry point and page menu), `run.py` (Run page), `history.py` (History page); they only draw what `session.py` and `ui/` give them |
 | `policy.py` | Import rule for generated code, shared by the agents' checks (the runner keeps a copy) |
 | `nodes/` | Graph nodes that connect the agents and the sandbox to the state |
-| `execution/` | Sandbox (Docker + subprocess fallback), the in-container runner and its Dockerfile, report parsing, example test generator, failing test sources |
+| `execution/` | Sandbox (Docker + subprocess fallback), the in-container runner and its Dockerfile, report parsing, example test generator, failing test sources, the live sandbox demo (`demo.py`) |
 | `settings.py` | `config.yaml` settings and the API keys from `.env` |
 | `llm/ping.py` | One test request per configured provider (Phase 0 check) |
 | `llm/factory.py` | Builds the chat models from `config.yaml` and walks each role's fallback chain (retries, family rule); can pin a role to one model |
@@ -239,7 +302,7 @@ date. Rebuild it with `python -m devteam.execution.sandbox build`.
 | `llm/probe.py` | Structured output probe: the working method per model and schema |
 | `llm/calllog.py` | Writes every agent call to `runs/<run_id>/llm/` with API keys masked |
 | `llm/runs.py` | Finds the run's context (token budget, Developer/QA families) by run id; rebuilds it from the state after a restart |
-| `agents/` | Analyst, Developer and QA on top of the model factory: prompt, structured output, checks, one repair call (`base.py`); `wiring.py` builds the real `Deps`; `smoke.py` is the developer smoke run |
+| `agents/` | Analyst, Developer and QA on top of the model factory: prompt, structured output, checks, one repair call per model and then the next model (`base.py`); `wiring.py` builds the real `Deps`; `smoke.py` is the developer smoke run |
 | `prompts/` | The agents' prompts (English, `string.Template` variables), loaded as package data |
 | `bench/` | Benchmark task format and loader (`tasks.py`), hidden-test and mutant scoring (`scoring.py`), model tournament (`tournament.py`), benchmark run over the configurations (`run.py`) |
 | `testing/` | Scripted fake agents and sandbox, demo |

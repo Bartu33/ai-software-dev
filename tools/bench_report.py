@@ -1,18 +1,20 @@
-"""Phase 6b report: merge the benchmark CSVs, print the tables, draw the chart (design §15.3-§15.5).
+"""Benchmark report: merge the CSVs, print the tables, draw the chart (design §15.3-§15.5).
 
     python tools/bench_report.py benchmark/results/bench.csv benchmark/results/bench_2.csv ...
+    python tools/bench_report.py runs/rerun/bench_*.csv --out benchmark/results/rerun \
+        --title "Phase 7 re-run"
 
-Writes the merged rows back to `benchmark/results/bench.csv`, `benchmark/results/summary.md` and
-`benchmark/results/bench_chart.png`. Rows are deduplicated by (config, task, rep); the
-first file wins.
+Writes the merged rows to `<out>/bench.csv`, `<out>/summary.md` and `<out>/bench_chart.png`
+(default `benchmark/results`, the Phase 6b run). Rows are deduplicated by (config, task,
+rep); the first file wins.
 """
 
 from __future__ import annotations
 
+import argparse
 import csv
 import math
 import statistics
-import sys
 from collections import defaultdict
 from pathlib import Path
 
@@ -40,7 +42,9 @@ def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
     d = 1 + z * z / n
     c = (p + z * z / (2 * n)) / d
     h = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
-    return max(0.0, c - h), min(1.0, c + h)
+    # Clamp so the interval always contains p: float rounding can put the upper
+    # bound a hair below 1.0 when k == n, which gives matplotlib a negative error bar.
+    return max(0.0, min(p, c - h)), min(1.0, max(p, c + h))
 
 
 def sign_test(wins: int, losses: int) -> float:
@@ -56,9 +60,10 @@ def full(r: dict[str, str]) -> float:
     return float(float(r["hidden_rate"]) == 1.0)
 
 
-def main(paths: list[str]) -> None:
+def main(paths: list[str], out: Path = OUT, title: str = "Phase 6b") -> None:
     rows = read(paths)
-    with open(OUT / "bench.csv", "w", newline="", encoding="utf-8") as f:
+    out.mkdir(parents=True, exist_ok=True)
+    with open(out / "bench.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader()
         w.writerows(sorted(rows, key=lambda r: (r["config"], r["task"], int(r["rep"]))))
@@ -69,7 +74,7 @@ def main(paths: list[str]) -> None:
     for r in rows:
         by[(r["config"], r["task"])].append(r)
 
-    lines = ["# Phase 6b benchmark results", ""]
+    lines = [f"# {title} benchmark results", ""]
     lines += ["## Summary per configuration", "",
               "| Config | Runs | Reps | Aborted | Hidden pass (all tests) | 95% CI "
               "| Mean ± std over reps | Hidden tests passed | Own pass | Self-deception "
@@ -144,7 +149,7 @@ def main(paths: list[str]) -> None:
     lines += ["", f"Contested tests over all runs: {contested}.", "",
               "With 20 tasks the statistical power is limited (design §15.3); "
               "the CI column is a Wilson 95% interval over all runs of a configuration."]
-    (OUT / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (out / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines))
 
     import matplotlib
@@ -166,12 +171,17 @@ def main(paths: list[str]) -> None:
     ax.set_xticks(list(x), names)
     ax.set_ylim(0, 105)
     ax.set_ylabel("%")
-    ax.set_title("Phase 6b: hidden-test success per configuration")
+    ax.set_title(f"{title}: hidden-test success per configuration")
     ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.08), ncol=2, fontsize=8, frameon=False)
     fig.tight_layout()
-    fig.savefig(OUT / "bench_chart.png", dpi=150)
-    print(f"\nwrote {OUT / 'bench.csv'}, {OUT / 'summary.md'}, {OUT / 'bench_chart.png'}")
+    fig.savefig(out / "bench_chart.png", dpi=150)
+    print(f"\nwrote {out / 'bench.csv'}, {out / 'summary.md'}, {out / 'bench_chart.png'}")
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:] or [str(OUT / "bench.csv")])
+    parser = argparse.ArgumentParser(prog="python tools/bench_report.py")
+    parser.add_argument("csv", nargs="*", help=f"result CSVs (default: {OUT / 'bench.csv'})")
+    parser.add_argument("--out", type=Path, default=OUT, help="folder for the three outputs")
+    parser.add_argument("--title", default="Phase 6b", help="heading of the summary and chart")
+    args = parser.parse_args()
+    main(args.csv or [str(OUT / "bench.csv")], args.out, args.title)

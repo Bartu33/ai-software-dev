@@ -8,6 +8,7 @@ enforces timeouts but provides NO isolation and is for development only.
 Command line:
     python -m devteam.execution.sandbox build    # build the sandbox image
     python -m devteam.execution.sandbox check    # check Docker and the image
+    python -m devteam sandbox demo               # bad programs, live (execution/demo.py)
 """
 
 from __future__ import annotations

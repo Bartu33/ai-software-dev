@@ -28,8 +28,10 @@ models:
     # Probe of 6 Dec 2026 (runs/probe/2026-12-06.csv): gpt-oss-20b no longer passes Spec with
     # json_schema (it returns the JSON schema itself) or function_calling (400 "Tool call
     # validation failed"); that caused the Analyst 400s and the 9 Analyst aborts of the 6b run
-    # (§15.6). gpt-oss-120b passes every schema with json_schema, so it goes first.
-    - { provider: groq,         model: "openai/gpt-oss-120b",   family: gpt-oss,  temperature: 0.2, max_tokens: 2500, structured_method: json_schema }
+    # (§15.6). gpt-oss-120b goes first. Its Spec passed with function_calling in the probes of
+    # 28 Nov and 10 Dec 2026; json_schema passed on 6 Dec but failed on 10 Dec
+    # (runs/probe/2026-12-10.csv), so it uses function_calling.
+    - { provider: groq,         model: "openai/gpt-oss-120b",   family: gpt-oss,  temperature: 0.2, max_tokens: 2500, structured_method: function_calling }
     - { provider: google_genai, model: "gemini-3.5-flash-lite", family: gemini,   supports_temperature: false, temperature: 0.2, max_tokens: 2500, structured_method: json_schema }
     # Last resort; only json_mode works for it (probe 6 Dec 2026).
     - { provider: groq,         model: "openai/gpt-oss-20b",    family: gpt-oss,  temperature: 0.2, max_tokens: 2500, structured_method: json_mode }
@@ -49,8 +51,9 @@ models:
     # max_tokens 8000: 4000 hit the length limit in the five-task run (reasoning tokens count) and
     # DeepSeek has no per-minute token limit.
     - { provider: deepseek,     model: "deepseek-flash",        family: deepseek, temperature: 0.2, fix_temperature: 0.4, max_tokens: 8000, structured_method: json_mode }
-    # Tournament: 39% ± 10; 11 of 18 runs hit the length limit with max_tokens 4000.
-    - { provider: nvidia,       model: "nvidia/nemotron-3.5-lightning-30b-a3b", family: nemotron, temperature: 0.2, fix_temperature: 0.4, max_tokens: 4000, structured_method: json_schema }
+    # Tournament: 39% ± 10; 11 of 18 runs hit the length limit with max_tokens 4000, so 8000.
+    # Probe of 10 Dec 2026: json_schema returned cut-off code, function_calling passed.
+    - { provider: nvidia,       model: "nvidia/nemotron-3.5-lightning-30b-a3b", family: nemotron, temperature: 0.2, fix_temperature: 0.4, max_tokens: 8000, structured_method: function_calling }
     # - { provider: mistralai, model: "codestral-latest", family: mistral, temperature: 0.2, fix_temperature: 0.4, max_tokens: 4000, structured_method: function_calling }
     # - { provider: anthropic, model: "claude-sonnet-5-5", family: claude, max_tokens: 4000, structured_method: json_schema }
   qa:
@@ -64,8 +67,9 @@ models:
     # Skipped in a run whose Developer answered with gpt-oss (family rule, §9.4).
     - { provider: groq,         model: "openai/gpt-oss-120b",   family: gpt-oss,  temperature: 0.3, max_tokens: 4000, structured_method: json_mode }
     # Tournament: 44% ± 15; 9 of 18 runs hit the length limit even with max_tokens 8000
-    # (TestArtifact only fits with 8000 at all; 4000 always hits the limit).
-    - { provider: nvidia,       model: "nvidia/nemotron-3.5-lightning-30b-a3b", family: nemotron, temperature: 0.3, max_tokens: 8000, structured_method: json_schema }
+    # (TestArtifact only fits with 8000 at all; 4000 always hits the limit). Probe of 10 Dec
+    # 2026: json_schema hit the length limit, function_calling passed.
+    - { provider: nvidia,       model: "nvidia/nemotron-3.5-lightning-30b-a3b", family: nemotron, temperature: 0.3, max_tokens: 8000, structured_method: function_calling }
     # - { provider: mistralai, model: "mistral-medium-latest", family: mistral, temperature: 0.3, max_tokens: 4000, structured_method: function_calling }
     # - { provider: anthropic, model: "claude-haiku-5-5", family: claude, max_tokens: 4000, structured_method: json_schema }
 

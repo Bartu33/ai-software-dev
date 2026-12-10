@@ -29,7 +29,7 @@ import re
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
@@ -245,6 +245,9 @@ def token_usage(output: Any) -> tuple[int, int] | None:
 # --- run context and results ---------------------------------------------------------
 
 
+INVALID_OUTPUT = "invalid output after the repair call"  # a model dropped by agents.base
+
+
 class RunContext:
     """State shared by the calls of one run: token budget and the families in use.
 
@@ -286,6 +289,12 @@ class RunContext:
         """Record a family used earlier in the run (rebuilding the context after a restart)."""
         with self._lock:
             self._used.setdefault(role, set()).add(family)
+
+    def forget_family(self, role: Role, family: str) -> None:
+        """Undo a *used* mark: the role dropped the model whose answers stayed invalid, so the
+        family did not produce anything the run keeps (agents.base, design §9.8)."""
+        with self._lock:
+            self._used.get(role, set()).discard(family)
 
     def families(self, role: Role) -> set[str]:
         """Families used or reserved by `role` in this run."""
@@ -477,11 +486,19 @@ class ModelChain:
             self._runnables[spec.key] = runnable
         return self._runnables[spec.key]
 
-    def invoke(self, input: Any) -> ChainResult:
+    def keys(self) -> list[str]:
+        return [spec.key for spec in self.specs]
+
+    def invoke(self, input: Any, *, skip: Collection[str] = ()) -> ChainResult:
+        """Answer from the first model that works. `skip`: model keys the caller dropped
+        because their answers stayed invalid after the repair call (agents.base)."""
         self.run.usage.check()
         quota = self.factory.quota
         attempts: list[Attempt] = []
         for spec in quota.order(self.specs) if quota is not None else self.specs:
+            if spec.key in skip:
+                attempts.append(Attempt(spec.key, "skipped", INVALID_OUTPUT))
+                continue
             if not self.run.reserve_family(self.role, spec.family):
                 reason = f"family {spec.family!r} is used by {PARTNER_ROLE[self.role]}"
                 log.info("%s: skipping %s, %s", self.role, spec.key, reason)
@@ -562,6 +579,8 @@ class SchemaInstructions:
             "Answer with a single JSON object, without Markdown fences or any text around "
             "it, that conforms to this JSON schema:\n"
             + json.dumps(schema.model_json_schema(), ensure_ascii=False)
+            + "\n\nThe object holds your answer: fill in the values of the fields. Do not "
+            "repeat the schema itself or its keys such as `properties`, `type` or `$defs`."
         )
 
     def invoke(self, input: Any) -> Any:

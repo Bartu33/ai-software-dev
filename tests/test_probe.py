@@ -181,6 +181,7 @@ def test_json_mode_gets_the_schema_in_the_system_message() -> None:
     assert isinstance(first, SystemMessage)
     assert "conforms to this JSON schema" in str(first.content)
     assert '"edge_cases"' in str(first.content)
+    assert "Do not repeat the schema itself" in str(first.content)  # gpt-oss-20b echoed it
     assert sum(isinstance(m, SystemMessage) for m in sent["json_mode"]) == 1
     assert "JSON schema" not in str(sent["json_schema"][0].content)
 

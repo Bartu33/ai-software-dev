@@ -245,15 +245,18 @@ def test_session_resume_in_a_new_session(tmp_path: Path) -> None:
 def test_delegating_commands(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[list[str]] = []
     from devteam.bench import tasks
-    from devteam.execution import sandbox
+    from devteam.execution import demo, sandbox
 
     monkeypatch.setattr(sandbox, "main", lambda argv: calls.append(argv) or 0)
     monkeypatch.setattr(tasks, "main", lambda argv: calls.append(argv) or 3)
+    monkeypatch.setattr(demo, "main", lambda argv: calls.append(argv) or 0)
     assert runner.invoke(cli.app, ["sandbox", "check"]).exit_code == 0
     result = runner.invoke(cli.app, ["bench", "tasks", "check", "001", "--tasks-dir", "x"])
     assert result.exit_code == 3
+    assert runner.invoke(cli.app, ["sandbox", "demo", "network", "--all"]).exit_code == 0
     assert calls == [["check", "--config", "config.yaml"],
-                     ["check", "001", "--tasks-dir", "x"]]
+                     ["check", "001", "--tasks-dir", "x"],
+                     ["network", "--all"]]
 
 
 def test_approval_prompt_shows_the_keys_and_ignores_case(
